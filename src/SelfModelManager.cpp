@@ -1,6 +1,5 @@
 #include "core/SelfModelManager.h"
 #include "IOpenAIChat.h"
-#include "EmbeddingClient.h"
 #include "common/ILogger.h"
 #include "common/UserOutput.h"
 
@@ -44,9 +43,6 @@ void SelfModelManager::load() {
             state_.state_description = j.value("state_description", "");
             state_.interests = j.value("interests", std::vector<std::string>{});
             state_.goals = j.value("goals", std::vector<std::string>{});
-            if (j.contains("state_embedding") && j["state_embedding"].is_array()) {
-                state_.state_embedding = j["state_embedding"].get<std::vector<float>>();
-            }
         } else {
             // Неизвестная версия или повреждённый файл - сбрасываем
             state_ = SelfModelState{};
@@ -62,7 +58,6 @@ void SelfModelManager::save(const SelfModelState& state) {
     json j;
     j["version"] = state.version;
     j["last_updated"] = state.last_updated;
-    j["state_embedding"] = state.state_embedding;
     j["state_description"] = state.state_description;
     j["interests"] = state.interests;
     j["goals"] = state.goals;
@@ -76,7 +71,6 @@ void SelfModelManager::save(const SelfModelState& state) {
 
 void SelfModelManager::update(const std::vector<IOpenAIChat::Message>& history,
                               std::shared_ptr<IOpenAIChat> chat,
-                              std::shared_ptr<EmbeddingClient> embeddingClient,
                               std::shared_ptr<common::ILogger> logger,
                               std::shared_ptr<common::UserOutput> userOutput) {
     if (!chat) {
@@ -170,32 +164,10 @@ void SelfModelManager::update(const std::vector<IOpenAIChat::Message>& history,
             return;
         }
 
-        // Получаем эмбеддинг (если клиент настроен)
-        std::vector<float> newEmbedding;
-        if (embeddingClient) {
-            try {
-                newEmbedding = embeddingClient->embed(description);
-                if (logger) logger->debug("Embedding generated, size: " + std::to_string(newEmbedding.size()));
-            } catch (const std::exception& e) {
-                if (logger) logger->error("SelfModel update: embedding failed: " + std::string(e.what()));
-                if (userOutput) userOutput->onThinkingError("Embedding generation failed");
-                // Продолжаем без эмбеддинга
-            }
-        }
-
-        // Слияние эмбеддингов (пока просто замена)
-        std::vector<float> mergedEmbedding;
-        if (!newEmbedding.empty()) {
-            mergedEmbedding = mergeEmbeddings(state_.state_embedding, newEmbedding);
-        } else {
-            mergedEmbedding = state_.state_embedding;
-        }
-
         // Обновляем состояние
         state_.state_description = description;
         state_.interests = interests;
         state_.goals = goals;
-        state_.state_embedding = mergedEmbedding;
         state_.last_updated = std::to_string(std::chrono::system_clock::now().time_since_epoch().count());
 
         save(state_);
@@ -211,12 +183,6 @@ void SelfModelManager::update(const std::vector<IOpenAIChat::Message>& history,
         if (logger) logger->error("SelfModel update error: " + std::string(e.what()));
         if (userOutput) userOutput->onThinkingError("Update failed: " + std::string(e.what()));
     }
-}
-
-std::vector<float> SelfModelManager::mergeEmbeddings(const std::vector<float>& oldEmbedding,
-                                                     const std::vector<float>& newEmbedding) const {
-    // Этап 4.2: простая замена старого эмбеддинга на новый
-    return newEmbedding;
 }
 
 } // namespace core

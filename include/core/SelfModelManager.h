@@ -17,7 +17,6 @@ namespace core {
 struct SelfModelState {
     int version = 1;
     std::string last_updated;
-    std::vector<float> state_embedding;
     std::string state_description;
     std::vector<std::string> interests;
     std::vector<std::string> goals;
@@ -37,7 +36,6 @@ public:
 
     void update(const std::vector<IOpenAIChat::Message>& history,
                 std::shared_ptr<IOpenAIChat> chat,
-                std::shared_ptr<EmbeddingClient> embeddingClient,
                 std::shared_ptr<common::ILogger> logger,
                 std::shared_ptr<common::UserOutput> userOutput = nullptr);
 

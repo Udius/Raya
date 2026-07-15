@@ -141,7 +141,7 @@ std::string LLMMessageHandler::handle(const event::Event& event) {
                         userOutput_->onThinkingStart();
                         userOutput_->onThought("Updating self-model...");
                     }
-                    selfModel_->update(history_, openAI_, embeddingClient_, logger_, userOutput_);
+                    selfModel_->update(history_, openAI_, logger_, userOutput_);
                     responseCount_ = 0; // сброс счётчика
                 }
             }
