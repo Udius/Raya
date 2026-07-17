@@ -47,6 +47,10 @@ static toml::value createDefaultConfig() {
         {"level", "deep"}
     });
 
+    config["features"] = toml::value(toml::table{
+        {"rebuild_intent_cache", false}
+    });
+
     return toml::value(std::move(config));
 }
 
@@ -89,6 +93,14 @@ Config load(const std::string& path) {
 
         cfg.logging.level = toml::find<std::string>(data, "logging", "level");
         cfg.output.level = toml::find<std::string>(data, "output", "level");
+
+        cfg.features.rebuild_intent_cache = false;
+        if (data.contains("features")) {
+            const auto& features = data.at("features");
+            if (features.contains("rebuild_intent_cache")) {
+                cfg.features.rebuild_intent_cache = toml::get<bool>(features.at("rebuild_intent_cache"));
+            }
+        }
 
         // Загрузка LLM
         cfg.llm.endpoint = toml::find<std::string>(data, "llm", "endpoint");

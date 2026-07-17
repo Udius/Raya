@@ -1,0 +1,32 @@
+{
+  "attentional_spotlight": {
+    "current_topic": "приветствие и знакомство",
+    "referential_chain": []
+  },
+  "attributed_intent": {
+    "cognitive_load": 0.12333333492279053,
+    "user_immediate_goal": ""
+  },
+  "episodic_glimpse": "пользователь пишет приветствия и вопросы",
+  "mirror_degree": 0.0,
+  "next_action_plan": {
+    "draft_emotional_color": "тепло",
+    "pending_communicative_act": ""
+  },
+  "ongoing_commitments": {
+    "pending": false,
+    "pending_promises": []
+  },
+  "proximal_time_delta": 0.0,
+  "proximal_triggers": {
+    "last_user_utterance_style": "question"
+  },
+  "repetition_guard": [],
+  "response_urgency": 0.0,
+  "self_confidence_estimate": 0.0,
+  "tonal_homeostasis": {
+    "dialogue_temperature": 0.0,
+    "sarcasm_risk_flag": false
+  },
+  "turn_ownership": "agent"
+}

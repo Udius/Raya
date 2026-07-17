@@ -17,11 +17,12 @@ static size_t WriteCallback(void* contents, size_t size, size_t nmemb, void* use
     return totalSize;
 }
 
-OpenAIChatImpl::OpenAIChatImpl(const Endpoint& endpoint, const std::string& model)
-    : endpoint_(endpoint), model_(model) {}
+OpenAIChatImpl::OpenAIChatImpl(const Endpoint& endpoint, const std::string& model, std::shared_ptr<common::ILogger> logger)
+    : endpoint_(endpoint), model_(model), logger_(std::move(logger)) {}
     
 OpenAIChatImpl::ChatResponse OpenAIChatImpl::chat(const Session& session, const std::vector<Tool>& tools) {
     using json = nlohmann::json;
+    logger_->debug("OpenAIChatImpl::chat() called");
 
     json requestBody;
     requestBody["model"] = model_;
@@ -99,8 +100,8 @@ OpenAIChatImpl::ChatResponse OpenAIChatImpl::chat(const Session& session, const 
     curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
 
     // Таймауты
-    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 30L);
-    curl_easy_setopt(curl, CURLOPT_TIMEOUT, 60L);
+    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 10L);
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT, 30L);
 
     // SSL (проверка сертификата включена по умолчанию)
     // Можно отключить для теста: curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
@@ -110,7 +111,9 @@ OpenAIChatImpl::ChatResponse OpenAIChatImpl::chat(const Session& session, const 
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, &responseString);
 
     // Выполнение запроса
+    logger_->debug("Sending request to URL: " + url);
     CURLcode res = curl_easy_perform(curl);
+    logger_->debug("curl_easy_perform finished with code " + std::to_string(res));
 
     // Обработка ошибок
     if (res != CURLE_OK) {

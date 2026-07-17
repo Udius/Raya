@@ -41,6 +41,10 @@ struct SelfModelConfig {
     int update_after_n_responses = 5;
 };
 
+struct FeaturesConfig {
+    bool rebuild_intent_cache = false;
+};
+
 struct Config {
     TelegramConfig telegram;
     AuthConfig auth;
@@ -49,6 +53,7 @@ struct Config {
     AdditionalLlmConfig additional_llm;
     SelfModelConfig self_model;
     OutputConfig output;
+    FeaturesConfig features;
 };
 
 /// Загружает конфигурацию из файла config.toml.

@@ -221,7 +221,7 @@ int main() {
         // Создаём OpenAIChatImpl с этими параметрами
         auto openAI = std::make_shared<OpenAIChatImpl>(
             IOpenAIChat::Endpoint{cfg.llm.endpoint, cfg.llm.api_key},
-            cfg.llm.model
+            cfg.llm.model, logger
         );
 
         // Загрузка системного промпта из файла
@@ -291,7 +291,8 @@ int main() {
         auto handler = std::make_shared<core::LLMMessageHandler>(
             openAI, logger, systemPrompt, cfg.llm.max_history_tokens,
             toolRegistry, availableTools, userOutput, selfModel,
-            embeddingClient, cfg.self_model.update_after_n_responses
+            embeddingClient, cfg.self_model.update_after_n_responses,
+            cfg.features.rebuild_intent_cache
         );
 
         logger->info("Starting main agent loop...");

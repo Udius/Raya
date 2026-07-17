@@ -130,19 +130,39 @@ void AgentMainLoop::handleEvent(const event::Event& ev) {
         return;
     }
 
-    // Асинхронная отправка с таймаутом (не блокируем цикл надолго)
-    // Асинхронная отправка с таймаутом
-    try {
-        auto future = client_->sendMessage(msg->chatId, reply);
-        auto status = future.wait_for(std::chrono::seconds(1));
-        if (status == std::future_status::ready) {
-            future.get();
-            logger_->debug("Sent reply to " + std::to_string(msg->chatId));
-        } else {
-            logger_->warn("Send timeout, message may not be delivered");
+    // Асинхронная отправка с повторными попытками
+    static constexpr int MAX_SEND_ATTEMPTS = 5;
+    static constexpr int SEND_TIMEOUT_SEC = 10;
+    bool sent = false;
+
+    for (int attempt = 1; attempt <= MAX_SEND_ATTEMPTS; ++attempt) {
+        try {
+            auto future = client_->sendMessage(msg->chatId, reply);
+            auto status = future.wait_for(std::chrono::seconds(SEND_TIMEOUT_SEC));
+            if (status == std::future_status::ready) {
+                future.get();
+                logger_->info("Sent reply to " + std::to_string(msg->chatId) +
+                              " (attempt " + std::to_string(attempt) + ")");
+                sent = true;
+                break;
+            } else {
+                logger_->warn("Send timeout (attempt " + std::to_string(attempt) +
+                              "/" + std::to_string(MAX_SEND_ATTEMPTS) +
+                              ") for chat " + std::to_string(msg->chatId));
+            }
+        } catch (const std::exception& e) {
+            logger_->warn("Send error (attempt " + std::to_string(attempt) +
+                          "/" + std::to_string(MAX_SEND_ATTEMPTS) +
+                          ") for chat " + std::to_string(msg->chatId) +
+                          ": " + std::string(e.what()));
         }
-    } catch (const std::exception& e) {
-        logger_->error("Send failed: " + std::string(e.what()));
+        // Небольшая пауза между попытками
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    }
+
+    if (!sent) {
+        logger_->error("Failed to send reply to chat " + std::to_string(msg->chatId) +
+                       " after " + std::to_string(MAX_SEND_ATTEMPTS) + " attempts");
     }
 }
 
