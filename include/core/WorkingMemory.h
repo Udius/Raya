@@ -72,7 +72,7 @@ public:
 
     // Обновление рабочей памяти при получении сообщения от пользователя.
     // Принимает пользовательский текст и (опционально) результат классификации интенции.
-    // Сам вычисляет: utterance_style, sarcasm_risk, cognitive_load, time_delta_history.
+    // Сам вычисляет: utterance_style, sarcasm_risk, time_delta_history.
     void update_on_user_message(int64_t chatId,
                                  const std::string& userText,
                                  const std::string& intent = "");
@@ -101,7 +101,6 @@ private:
         // --- Приписанные намерения ---
         struct {
             std::string user_immediate_goal = ""; // "жалоба", "совет", "самоутверждение", "проверка", "эмоциональная_разрядка", "рутина"
-            float cognitive_load = 0.0f;          // 0.0 – 1.0
         } attributed_intent;
 
         // --- План ближайших действий ---
@@ -156,7 +155,6 @@ private:
             attentional_spotlight.current_topic = "";
             attentional_spotlight.referential_chain.clear();
             attributed_intent.user_immediate_goal = "";
-            attributed_intent.cognitive_load = 0.0f;
             next_action_plan.pending_communicative_act = "";
             next_action_plan.draft_emotional_color = "нейтрально";
             tonal_homeostasis.dialogue_temperature = 0.0f;
@@ -188,9 +186,6 @@ private:
 
     // Обнаружение сарказма
     bool detect_sarcasm(const std::string& text) const;
-
-    // Оценка когнитивной нагрузки
-    float estimate_cognitive_load(const std::string& text) const;
 
     // Оценка уверенности агента
     float estimate_self_confidence(const std::string& text) const;

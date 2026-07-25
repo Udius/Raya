@@ -111,8 +111,7 @@ void WorkingMemory::save_memory_internal(int64_t chatId, const State& mem) const
         {"referential_chain", mem.attentional_spotlight.referential_chain}
     };
     j["attributed_intent"] = {
-        {"user_immediate_goal", sanitize(mem.attributed_intent.user_immediate_goal)},
-        {"cognitive_load", mem.attributed_intent.cognitive_load}
+        {"user_immediate_goal", sanitize(mem.attributed_intent.user_immediate_goal)}
     };
     j["next_action_plan"] = {
         {"pending_communicative_act", sanitize(mem.next_action_plan.pending_communicative_act)},
@@ -192,7 +191,6 @@ void WorkingMemory::load_memory_internal(int64_t chatId, State& mem) const {
         }
         if (j.contains("attributed_intent")) {
             mem.attributed_intent.user_immediate_goal = j["attributed_intent"].value("user_immediate_goal", "");
-            mem.attributed_intent.cognitive_load = j["attributed_intent"].value("cognitive_load", 0.0f);
         }
         if (j.contains("next_action_plan")) {
             mem.next_action_plan.pending_communicative_act =
@@ -405,14 +403,10 @@ void WorkingMemory::update_on_user_message(int64_t chatId,
     // 5. Сарказм
     mem.tonal_homeostasis.sarcasm_risk_flag = detect_sarcasm(userText);
 
-    // 6. Когнитивная нагрузка
-    mem.attributed_intent.cognitive_load = estimate_cognitive_load(userText);
-
     if (logger_) {
         logger_->debug("[WorkingMemory] chat " + std::to_string(chatId) +
                        " intent=" + resolvedIntent +
                        " sarcasm=" + std::to_string(mem.tonal_homeostasis.sarcasm_risk_flag) +
-                       " cogLoad=" + std::to_string(mem.attributed_intent.cognitive_load) +
                        " style=" + mem.proximal_triggers.last_user_utterance_style);
     }
 }
@@ -603,21 +597,6 @@ bool WorkingMemory::detect_sarcasm(const std::string& text) const {
     if (hasPositive && hasContrast) matchCount++;
 
     return matchCount >= 2;
-}
-
-// --- Оценка когнитивной нагрузки ---
-float WorkingMemory::estimate_cognitive_load(const std::string& text) const {
-    size_t len = text.length();
-    size_t sentences = 0;
-    for (char c : text) {
-        if (c == '.' || c == '!' || c == '?') sentences++;
-    }
-
-    double load = (static_cast<double>(len) / 300.0) + (static_cast<double>(sentences) / 10.0);
-    load = std::min(1.0, load);
-
-    if (logger_) logger_->debug("Cognitive load: " + std::to_string(load));
-    return static_cast<float>(load);
 }
 
 // --- Оценка уверенности агента ---
@@ -1175,10 +1154,6 @@ std::string WorkingMemory::compile_memory_instructions(const State& mem) const {
             } else if (mem.attributed_intent.user_immediate_goal == "самоутверждение") {
                 instructions += "Пользователь ищет подтверждения своей правоты, будь поддерживающей.\n";
             }
-        }
-
-        if (mem.attributed_intent.cognitive_load > 0.6f) {
-            instructions += "Ты предполагаешь, что пользователь устал или перегружен. Говори коротко, простыми предложениями.\n";
         }
 
         if (mem.tonal_homeostasis.dialogue_temperature < -0.3f) {
