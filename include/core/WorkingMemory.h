@@ -72,7 +72,7 @@ public:
 
     // Обновление рабочей памяти при получении сообщения от пользователя.
     // Принимает пользовательский текст и (опционально) результат классификации интенции.
-    // Сам вычисляет: utterance_style, sarcasm_risk, cognitive_load, proximal_time_delta.
+    // Сам вычисляет: utterance_style, sarcasm_risk, cognitive_load, time_delta_history.
     void update_on_user_message(int64_t chatId,
                                  const std::string& userText,
                                  const std::string& intent = "");
@@ -142,8 +142,8 @@ private:
         // --- Защита от повторов ---
         std::vector<std::string> repetition_guard; // 2 последних уникальных слова
 
-        // --- Проксимальная временная дельта ---
-        float proximal_time_delta = 0.0f; // секунды с последней реплики
+        // --- История временных дельт (последние 5 пауз в минутах) ---
+        mutable std::vector<float> time_delta_history;
 
         // --- Степень зеркалирования ---
         float mirror_degree = 0.0f; // 0.0 – 1.0
@@ -169,7 +169,7 @@ private:
             response_urgency = 0.0f;
             self_confidence_estimate = 0.0f;
             repetition_guard.clear();
-            proximal_time_delta = 0.0f;
+            time_delta_history.clear();
             mirror_degree = 0.0f;
             last_message_time = std::chrono::system_clock::time_point::min();
         }

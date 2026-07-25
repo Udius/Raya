@@ -144,7 +144,7 @@ void WorkingMemory::save_memory_internal(int64_t chatId, const State& mem) const
         cleanRepGuard.push_back(sanitize(w));
     }
     j["repetition_guard"] = cleanRepGuard;
-    j["proximal_time_delta"] = mem.proximal_time_delta;
+    j["time_delta_history"] = mem.time_delta_history;
     j["mirror_degree"] = mem.mirror_degree;
 
     std::string filePath = file_path(chatId);
@@ -221,7 +221,7 @@ void WorkingMemory::load_memory_internal(int64_t chatId, State& mem) const {
         mem.response_urgency = j.value("response_urgency", 0.0f);
         mem.self_confidence_estimate = j.value("self_confidence_estimate", 0.0f);
         mem.repetition_guard = j.value("repetition_guard", std::vector<std::string>{});
-        mem.proximal_time_delta = j.value("proximal_time_delta", 0.0f);
+        mem.time_delta_history = j.value("time_delta_history", std::vector<float>{});
         mem.mirror_degree = j.value("mirror_degree", 0.0f);
 
         if (logger_) logger_->info("Working memory loaded for chat " + std::to_string(chatId) + " from " + filePath);
@@ -304,6 +304,13 @@ float WorkingMemory::compute_delta(State& mem) {
         now - mem.last_message_time).count();
     float deltaMinutes = static_cast<float>(deltaSec) / 60.0f;
     mem.last_message_time = now;
+
+    // Добавляем в историю, ограничиваем до 5 элементов
+    mem.time_delta_history.push_back(deltaMinutes);
+    if (mem.time_delta_history.size() > 5) {
+        mem.time_delta_history.erase(mem.time_delta_history.begin());
+    }
+
     return deltaMinutes;
 }
 
@@ -379,8 +386,8 @@ void WorkingMemory::update_on_user_message(int64_t chatId,
     std::lock_guard<std::mutex> lock(mutex_);
     auto& mem = memories_[chatId];
 
-    // 1. Временная дельта
-    mem.proximal_time_delta = compute_delta(mem);
+    // 1. Временная дельта (автоматически добавляется в историю внутри compute_delta)
+    compute_delta(mem);
 
     // 2. Владение очередью
     mem.turn_ownership = "user";
@@ -1232,8 +1239,101 @@ std::string WorkingMemory::compile_memory_instructions(const State& mem) const {
             instructions += ".\n";
         }
 
-        if (mem.proximal_time_delta > 5.0f * 3600.0f) {
-            instructions += "Пользователь написал после долгой паузы (больше 5 часов). Начни с короткого приветствия или фразы, например «Рада снова тебя слышать».\n";
+        // --- Анализ временных дельт (история пауз) ---
+        if (!mem.time_delta_history.empty()) {
+            const auto& history = mem.time_delta_history;
+            int count = static_cast<int>(history.size());
+
+            // Среднее значение
+            float sum = 0.0f;
+            for (float d : history) sum += d;
+            float mean = sum / count;
+
+            // Макс и мин
+            float maxVal = history[0], minVal = history[0];
+            for (float d : history) {
+                if (d > maxVal) maxVal = d;
+                if (d < minVal) minVal = d;
+            }
+
+            // Разброс: размах относительно среднего
+            bool is_scattered = false;
+            if (mean > 0.0f) {
+                float scatter_ratio = (maxVal - minVal) / mean;
+                if (scatter_ratio > 0.8f) {
+                    is_scattered = true;
+                }
+            }
+
+            // Тренд: суммируем направления всех соседних пар
+            int trend;
+            if (count >= 2) {
+                for (int i = 1; i < count; i++) {
+                    if (history[i - 1] > 0.0f) {
+                        float ratio = history[i] / history[i - 1];
+                        trend += ratio;
+                    }
+                }
+            }
+
+            // Последняя пауза
+            float last_delta = history[count - 1];
+
+            // --- Тренд растущий (+50%) ---
+            if (trend > 1.5f && !is_scattered) {
+                instructions += "Время ответа собеседника сильно растёт\n";
+            }
+
+            // --- Тренд убывающий (-50%) ---
+            if (trend < 0.5f && !is_scattered) {
+                instructions += "Время ответа собеседника сильно снижается\n";
+            }
+
+            // --- Разрозненность ---
+            if (is_scattered) {
+                instructions += "Разброс пауз собеседника очень велик\n";
+            }
+
+            // --- Средние паузы ---
+            if (!is_scattered && mean < 1.0f) {
+                instructions += "Ты замечаешь, что пользователь в среднем отвечает очень быстро\n";
+            } else if (!is_scattered && mean > 15.0f) {
+                instructions += "Ты замечаешь значительные, но не критичные паузы в ответах собеседника\n";
+            }
+
+            // --- Последняя пауза vs средняя (только если не разрозненная) ---
+            if (!is_scattered && mean > 0.0f) {
+                float ratio = last_delta / mean;
+                if (ratio > 50.0f) {
+                    instructions += "Последняя пауза в 50+ раз больше средней\n";
+                } else if (ratio > 10.0f) {
+                    instructions += "Последняя пауза в 10+ раз больше средней\n";
+                } else if (ratio > 3.0f) {
+                    instructions += "Последняя пауза в 3+ раз больше средней\n";
+                }
+            }
+
+            // --- Градация последней паузы ---
+            if (last_delta < 0.4f) {
+                instructions += "Собеседник очень быстро тебе ответил\n";
+            } else if (last_delta < 1.0f) {
+                instructions += "Собеседник весьма быстро ответил\n";
+            } else if (last_delta < 5.0f) {
+                instructions += "Собеседник ответил не быстро\n";
+            } else if (last_delta < 15.0f) {
+                instructions += "Собеседник отвечал весьма долго на последнее сообщение\n";
+            } else if (last_delta < 30.0f) {
+                instructions += "Собеседник отвечал крайне долго на последнее сообщение\n";
+            } else if (last_delta < 120.0f) {
+                instructions += "Собеседник отвечал ооочень долго на последнее сообщение\n";
+            }
+
+            // --- > 5 часов: затираем историю ---
+            if (last_delta > 300.0f) {
+                mem.time_delta_history.clear();
+                mem.time_delta_history.push_back(last_delta);
+                instructions += "Собеседник ответил после очень длительной паузы, возможно прошлая тема диалога уже не актуальна\n";
+            }
         }
 
     } catch (const std::exception& e) {
