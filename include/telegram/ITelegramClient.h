@@ -54,6 +54,11 @@ public:
 
     // ----- Состояние -----
     virtual AuthState getAuthState() const = 0;
+    virtual bool isConnected() const = 0;
+
+    // ----- Проверка соединения -----
+    /// Проверка связи с серверами Telegram (возвращает true при реальном подключении)
+    virtual AFuture<bool> ping() = 0;
 
     // ----- Настройка политики повторных попыток -----
     virtual void setRetryPolicy(const RetryPolicy& policy) = 0;

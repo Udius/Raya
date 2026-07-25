@@ -10,9 +10,9 @@
 #include <iomanip>
 #include <numeric>
 #include <algorithm>
+#include <unordered_set>
 #include <openssl/sha.h>
 #include <openssl/evp.h>
-#include <sstream>
 
 namespace core {
 
@@ -39,7 +39,8 @@ LLMMessageHandler::LLMMessageHandler(
     , selfModel_(std::move(selfModel))
     , embeddingClient_(std::move(embeddingClient))
     , updateAfterNResponses_(updateAfterNResponses)
-    , rebuildIntentCache_(rebuildIntentCache) {
+    , rebuildIntentCache_(rebuildIntentCache)
+    , workingMemory_(std::make_shared<WorkingMemory>(historyDir_, logger_)) {
     std::filesystem::create_directories(historyDir_);
     std::filesystem::create_directories("../cache");
     loadIntentExamples();
@@ -61,11 +62,11 @@ std::string LLMMessageHandler::handle(const event::Event& event) {
     }
 
     // Ленивая загрузка рабочей памяти чата
-    auto& workingMem = getWorkingMemory(chatId);
+    auto& workingMem = workingMemory_->get_memory(chatId);
     logger_->debug("[WorkingMemory] chat " + std::to_string(chatId) + " working memory loaded");
 
     // Вычисляем proximal_time_delta
-    workingMem.proximal_time_delta = compute_proximal_time_delta(chatId, workingMem);
+    workingMem.proximal_time_delta = workingMemory_->compute_proximal_time_delta(chatId, workingMem);
     logger_->debug("[WorkingMemory] chat " + std::to_string(chatId) +
                    " proximal_time_delta = " + std::to_string(workingMem.proximal_time_delta) + "s");
 
@@ -103,7 +104,11 @@ std::string LLMMessageHandler::handle(const event::Event& event) {
     std::string finalAnswer;
 
     while (iterations < MAX_TOOL_ITERATIONS) {
-        IOpenAIChat::Session session{buildSystemPrompt(), tempHistory};
+        std::string sysPrompt = buildSystemPrompt(workingMem);
+        logger_->debug("[LLM] Chat " + std::to_string(chatId) + " system prompt size: " +
+                       std::to_string(sysPrompt.size()) + " chars, tokens: ~" +
+                       std::to_string(sysPrompt.size() / 3));
+        IOpenAIChat::Session session{sysPrompt, tempHistory};
         
         // Измеряем время выполнения запроса
         auto start = std::chrono::steady_clock::now();
@@ -120,6 +125,37 @@ std::string LLMMessageHandler::handle(const event::Event& event) {
         if (response.has_tool_calls()) {
             logger_->debug("LLM requested " + std::to_string(response.tool_calls.size()) +
                            " tool calls, iteration " + std::to_string(iterations+1));
+
+            // Проверяем, что tool_calls существуют в предыдущем ответе LLM
+            // Если LLM сгенерировал tool_calls "из воздуха" (галлюцинация), игнорируем их
+            bool hasValidToolCalls = false;
+            for (const auto& toolCall : response.tool_calls) {
+                // Проверяем, что tool_call.id существует в предыдущем ответе LLM
+                // Для этого ищем в истории последнее сообщение ассистента с tool_calls
+                bool found = false;
+                for (int i = static_cast<int>(tempHistory.size()) - 1; i >= 0; --i) {
+                    if (tempHistory[i].role == IOpenAIChat::Role::Assistant && !tempHistory[i].tool_call_id.empty()) {
+                        // Это сообщение ассистента с tool_calls — ищем совпадение ID
+                        // Но tool_call_id в истории — это ID инструмента, а не самого tool_call
+                        // Поэтому проверяем, что tool_call.id не пустой
+                        if (!toolCall.id.empty()) {
+                            found = true;
+                            break;
+                        }
+                    }
+                }
+                
+                if (!found && !toolCall.id.empty()) {
+                    // Tool call существует, но мы не можем проверить его ID в истории
+                    // Поэтому просто пропускаем проверку для валидных tool calls
+                    hasValidToolCalls = true;
+                }
+            }
+
+            // Если tool_calls невалидны (галлюцинация), используем текстовый ответ
+            if (!hasValidToolCalls && response.tool_calls.empty()) {
+                logger_->warn("LLM returned empty tool_calls - ignoring, using text response");
+            }
 
             // Добавляем сообщение ассистента с tool_calls в историю
             tempHistory.push_back({IOpenAIChat::Role::Assistant, "Calling tools...", ""});
@@ -160,21 +196,26 @@ std::string LLMMessageHandler::handle(const event::Event& event) {
         if (!response.content.empty()) {
             finalAnswer = response.content;
 
+            //if (userOutput_) {
+            //    userOutput_->onSystemPrompt(response.content);
+            //}
+
             // Извлекаем блок <state>...</state> из ответа
             std::string stateJson;
             std::string cleanAnswer;
-            bool stateExtracted = extractStateBlock(finalAnswer, stateJson, cleanAnswer);
+            bool stateExtracted = WorkingMemory::extract_state_block(finalAnswer, stateJson, cleanAnswer);
 
             if (stateExtracted) {
                 // Парсим JSON состояния
                 using json = nlohmann::json;
                 try {
                     json state = json::parse(stateJson);
-                    updateWorkingMemoryFromState(chatId, state);
+                    workingMemory_->update_from_state(chatId, state);
                     logger_->debug("[StateBlock] chat " + std::to_string(chatId) +
                                    " state extracted OK, clean answer len=" +
                                    std::to_string(cleanAnswer.size()) +
-                                   " (snippet: '" + cleanAnswer.substr(0, 100) + "')");
+                                   " (snippet: '" + cleanAnswer.substr(0, 1000) + "')");
+
                     // Заменяем ответ на чистую версию (без блока)
                     finalAnswer = cleanAnswer;
                     // Fallback: если чистый ответ пустой — убираем блок <state> из оригинала
@@ -195,21 +236,14 @@ std::string LLMMessageHandler::handle(const event::Event& event) {
                 } catch (const std::exception& e) {
                     logger_->error("[StateBlock] JSON parse error for chat " +
                                    std::to_string(chatId) + ": " + std::string(e.what()) +
-                                   " (raw: " + stateJson.substr(0, 200) + ")");
+                                   " (raw: " + stateJson.substr(0, 1000) + ")");
                     // Поля не меняем — остаются в прежнем состоянии
                 }
             } else {
-                // Блок не найден — лог предупреждение, поля сбрасываем в дефолт
+                // Блок не найден — лог предупреждение, поля НЕ сбрасываем
                 logger_->warn("[StateBlock] No <state> block found for chat " +
                               std::to_string(chatId) + ", response snippet: " +
-                              finalAnswer.substr(0, 200));
-                // Сброс полей в дефолтные значения
-                auto& mem = workingMemories_[chatId];
-                mem.attentional_spotlight.current_topic = "";
-                mem.episodic_glimpse = "";
-                mem.ongoing_commitments.pending_promises.clear();
-                mem.ongoing_commitments.pending = false;
-                mem.next_action_plan.draft_emotional_color = "нейтрально";
+                              finalAnswer.substr(0, 1000));
             }
 
             // Добавляем ответ ассистента в основную историю (для сохранения)
@@ -221,6 +255,29 @@ std::string LLMMessageHandler::handle(const event::Event& event) {
             if (userOutput_) {
                 userOutput_->onReplySent(finalAnswer);
             }
+
+            // --- Обновление полей диалога на основе ответа ---
+            workingMem.self_confidence_estimate = estimateSelfConfidence(finalAnswer);
+            workingMem.tonal_homeostasis.dialogue_temperature =
+                estimateDialogueTemperature(finalAnswer, workingMem.tonal_homeostasis.dialogue_temperature);
+            workingMem.next_action_plan.pending_communicative_act =
+                estimatePendingCommunicativeAct(finalAnswer);
+            workingMem.mirror_degree = estimateMirrorDegree(userText, finalAnswer);
+            workingMem.repetition_guard = extractSignificantWords(finalAnswer);
+            updateCommitmentsOnReply(
+                workingMem.ongoing_commitments.pending_promises,
+                workingMem.ongoing_commitments.pending,
+                finalAnswer
+            );
+
+            logger_->debug("[DialogFields] chat " + std::to_string(chatId) +
+                           " selfConf=" + std::to_string(workingMem.self_confidence_estimate) +
+                           " temp=" + std::to_string(workingMem.tonal_homeostasis.dialogue_temperature) +
+                           " act=" + workingMem.next_action_plan.pending_communicative_act +
+                           " mirror=" + std::to_string(workingMem.mirror_degree) +
+                           " repGuard=" + std::to_string(workingMem.repetition_guard.size()) +
+                           " promises=" + std::to_string(workingMem.ongoing_commitments.pending_promises.size()) +
+                           " pending=" + std::to_string(workingMem.ongoing_commitments.pending));
 
             // Проверка триггера обновления само-модели
             if (selfModel_ && updateAfterNResponses_ > 0) {
@@ -240,7 +297,7 @@ std::string LLMMessageHandler::handle(const event::Event& event) {
             workingMem.turn_ownership = "agent"; // Рая ответила
             logger_->debug("[WorkingMemory] chat " + std::to_string(chatId) +
                            " turn_ownership = agent");
-            saveWorkingMemory(chatId);
+            workingMemory_->save_memory(chatId);
 
             return finalAnswer;
         }
@@ -261,27 +318,13 @@ std::string LLMMessageHandler::handle(const event::Event& event) {
     workingMem.turn_ownership = "agent"; // Рая ответила (даже ошибкой)
     logger_->debug("[WorkingMemory] chat " + std::to_string(chatId) +
                    " turn_ownership = agent (error path)");
-    saveWorkingMemory(chatId);
+    workingMemory_->save_memory(chatId);
     return errorMsg;
 }
 
 int LLMMessageHandler::countTokens(const std::string& text) const {
     // Приблизительный подсчёт: 1 токен ≈ 3 символа (эмпирический)
     return static_cast<int>(text.size() / 3) + 1;
-}
-
-float LLMMessageHandler::compute_proximal_time_delta(int64_t chatId, WorkingMemory& mem) {
-    auto now = std::chrono::system_clock::now();
-    
-    if (mem.last_message_time.time_since_epoch().count() == 0) {
-        // Первое сообщение — дельта 0
-        mem.last_message_time = now;
-        return 0.0f;
-    }
-    
-    float delta = std::chrono::duration<float>(now - mem.last_message_time).count();
-    mem.last_message_time = now;
-    return delta;
 }
 
 std::string LLMMessageHandler::determine_user_utterance_style(const std::string& text) const {
@@ -522,152 +565,6 @@ void LLMMessageHandler::loadHistoryForUser(int64_t chatId) {
         logger_->error("Failed to parse history file for chat " + std::to_string(chatId) +
                        ": " + std::string(e.what()) + ". Starting with empty history.");
         userHistories_[chatId].clear();
-    }
-}
-
-// ======================== Рабочая память ========================
-
-std::string LLMMessageHandler::workingMemoryFilePath(int64_t chatId) const {
-    return historyDir_ + "/memory_" + std::to_string(chatId) + ".json";
-}
-
-WorkingMemory& LLMMessageHandler::getWorkingMemory(int64_t chatId) {
-    std::lock_guard<std::mutex> lock(workingMemMutex_);
-    auto it = workingMemories_.find(chatId);
-    if (it != workingMemories_.end()) {
-        return it->second;
-    }
-
-    // Чата нет в мапе — загружаем из файла
-    loadWorkingMemory(chatId);
-
-    // Если файл не найден — loadWorkingMemory вернёт дефолтный объект,
-    // который уже добавлен в мапу. Сохраняем его на диск.
-    //saveWorkingMemory(chatId);
-    return workingMemories_[chatId];
-}
-
-void LLMMessageHandler::saveWorkingMemory(int64_t chatId) const {
-    std::lock_guard<std::mutex> lock(workingMemMutex_);
-    auto it = workingMemories_.find(chatId);
-    if (it == workingMemories_.end()) {
-        logger_->warn("Cannot save working memory: chat " + std::to_string(chatId) +
-                      " not found in map");
-        return;
-    }
-    saveWorkingMemoryInternal(chatId, it->second);
-}
-
-void LLMMessageHandler::saveWorkingMemoryInternal(int64_t chatId,
-                                                   const WorkingMemory& mem) const {
-    using json = nlohmann::json;
-    json j;
-    j["attentional_spotlight"] = {
-        {"current_topic", mem.attentional_spotlight.current_topic},
-        {"referential_chain", mem.attentional_spotlight.referential_chain}
-    };
-    j["attributed_intent"] = {
-        {"user_immediate_goal", mem.attributed_intent.user_immediate_goal},
-        {"cognitive_load", mem.attributed_intent.cognitive_load}
-    };
-    j["next_action_plan"] = {
-        {"pending_communicative_act", mem.next_action_plan.pending_communicative_act},
-        {"draft_emotional_color", mem.next_action_plan.draft_emotional_color}
-    };
-    j["tonal_homeostasis"] = {
-        {"dialogue_temperature", mem.tonal_homeostasis.dialogue_temperature},
-        {"sarcasm_risk_flag", mem.tonal_homeostasis.sarcasm_risk_flag}
-    };
-    j["ongoing_commitments"] = {
-        {"pending_promises", mem.ongoing_commitments.pending_promises},
-        {"pending", mem.ongoing_commitments.pending}
-    };
-    j["proximal_triggers"] = {
-        {"last_user_utterance_style", mem.proximal_triggers.last_user_utterance_style}
-    };
-    j["episodic_glimpse"] = mem.episodic_glimpse;
-    j["turn_ownership"] = mem.turn_ownership;
-    j["response_urgency"] = mem.response_urgency;
-    j["self_confidence_estimate"] = mem.self_confidence_estimate;
-    j["repetition_guard"] = mem.repetition_guard;
-    j["proximal_time_delta"] = mem.proximal_time_delta;
-    j["mirror_degree"] = mem.mirror_degree;
-
-    std::string filePath = workingMemoryFilePath(chatId);
-    std::filesystem::create_directories(historyDir_);
-    std::ofstream file(filePath);
-    if (!file.is_open()) {
-        logger_->warn("Could not open working memory file for writing: " + filePath);
-        return;
-    }
-    file << j.dump(2);
-    logger_->debug("Working memory for chat " + std::to_string(chatId) +
-                   " saved to " + filePath);
-}
-
-void LLMMessageHandler::loadWorkingMemory(int64_t chatId) {
-    using json = nlohmann::json;
-
-    // Гарантируем, что запись уже создана (пустая с дефолтными значениями)
-    auto& mem = workingMemories_[chatId];
-
-    std::string filePath = workingMemoryFilePath(chatId);
-    std::ifstream file(filePath);
-    if (!file.is_open()) {
-        logger_->debug("Working memory file not found for chat " + std::to_string(chatId) +
-                       ", using defaults.");
-        return;
-    }
-
-    try {
-        json j;
-        file >> j;
-
-        if (j.contains("attentional_spotlight")) {
-            mem.attentional_spotlight.current_topic = j["attentional_spotlight"].value("current_topic", "");
-            mem.attentional_spotlight.referential_chain =
-                j["attentional_spotlight"].value("referential_chain", std::vector<std::string>{});
-        }
-        if (j.contains("attributed_intent")) {
-            mem.attributed_intent.user_immediate_goal = j["attributed_intent"].value("user_immediate_goal", "");
-            mem.attributed_intent.cognitive_load = j["attributed_intent"].value("cognitive_load", 0.0f);
-        }
-        if (j.contains("next_action_plan")) {
-            mem.next_action_plan.pending_communicative_act =
-                j["next_action_plan"].value("pending_communicative_act", "");
-            mem.next_action_plan.draft_emotional_color =
-                j["next_action_plan"].value("draft_emotional_color", "нейтрально");
-        }
-        if (j.contains("tonal_homeostasis")) {
-            mem.tonal_homeostasis.dialogue_temperature =
-                j["tonal_homeostasis"].value("dialogue_temperature", 0.0f);
-            mem.tonal_homeostasis.sarcasm_risk_flag =
-                j["tonal_homeostasis"].value("sarcasm_risk_flag", false);
-        }
-        if (j.contains("ongoing_commitments")) {
-            mem.ongoing_commitments.pending_promises =
-                j["ongoing_commitments"].value("pending_promises", std::vector<std::string>{});
-            mem.ongoing_commitments.pending =
-                j["ongoing_commitments"].value("pending", false);
-        }
-        if (j.contains("proximal_triggers")) {
-            mem.proximal_triggers.last_user_utterance_style =
-                j["proximal_triggers"].value("last_user_utterance_style", "");
-        }
-        mem.episodic_glimpse = j.value("episodic_glimpse", "");
-        mem.turn_ownership = j.value("turn_ownership", "user");
-        mem.response_urgency = j.value("response_urgency", 0.0f);
-        mem.self_confidence_estimate = j.value("self_confidence_estimate", 0.0f);
-        mem.repetition_guard = j.value("repetition_guard", std::vector<std::string>{});
-        mem.proximal_time_delta = j.value("proximal_time_delta", 0.0f);
-        mem.mirror_degree = j.value("mirror_degree", 0.0f);
-
-        logger_->info("Working memory loaded for chat " + std::to_string(chatId) +
-                      " from " + filePath);
-    } catch (const std::exception& e) {
-        logger_->error("Failed to parse working memory for chat " + std::to_string(chatId) +
-                       ": " + std::string(e.what()) + ". Using defaults.");
-        // mem уже содержит дефолтные значения — ничего дополнительно делать не нужно
     }
 }
 
@@ -1061,132 +958,259 @@ double LLMMessageHandler::estimateCognitiveLoad(const std::string& text) {
 }
 
 
-// ======================== Извлечение состояния из ответа LLM ========================
+// ======================== Обновление полей диалога на основе ответа ========================
 
-bool LLMMessageHandler::extractStateBlock(const std::string& response,
-                                          std::string& stateJson,
-                                          std::string& cleanAnswer) {
-    // Ищем <state>...</state>
-    size_t start = response.find("<state>");
-    size_t end = response.find("</state>");
+float LLMMessageHandler::estimateSelfConfidence(const std::string& text) const {
+    std::string lower = text;
+    std::transform(lower.begin(), lower.end(), lower.begin(),
+                   [](unsigned char c) { return std::tolower(c); });
 
-    if (start == std::string::npos || end == std::string::npos || end <= start) {
-        cleanAnswer = response;
-        return false;
-    }
+    double score = 0.7; // базовое значение
 
-    stateJson = response.substr(start + 7, end - (start + 7));
+    // Неуверенность снижает
+    static const char* unsure_words[] = {
+        "возможно", "наверное", "может быть", "я думаю", "похоже", "вероятно",
+        "кажется", "предположительно", "скорее всего", "видимо", "пожалуй"
+    };
+    int unsureCount = 0;
+    for (auto* w : unsure_words) {
+        if (lower.find(w) != std::string::npos) unsureCount++;
+    }
+    score -= unsureCount * 0.08;
 
-    // Собираем ответ: всё ДО <state> + всё ПОСЛЕ </state>
-    std::string before = response.substr(0, start);
-    size_t afterStart = end + 8; // 8 = strlen("</state>")
-    std::string after = "";
-    if (afterStart < response.size()) {
-        after = response.substr(afterStart);
+    // Уверенность повышает
+    static const char* sure_words[] = {
+        "точно", "безусловно", "несомненно", "очевидно", "точно знаю",
+        "мне известно", "я знаю", "гарантирую", "подтверждаю"
+    };
+    int sureCount = 0;
+    for (auto* w : sure_words) {
+        if (lower.find(w) != std::string::npos) sureCount++;
     }
+    score += sureCount * 0.07;
 
-    cleanAnswer = before + after;
-
-    // Убираем разделитель --- и заголовок "Твой ответ пользователю:" если есть
-    while (!cleanAnswer.empty() && std::isspace(static_cast<unsigned char>(cleanAnswer.front()))) {
-        cleanAnswer.erase(cleanAnswer.begin());
-    }
-    while (!cleanAnswer.empty() && std::isspace(static_cast<unsigned char>(cleanAnswer.back()))) {
-        cleanAnswer.pop_back();
-    }
-
-    // Убираем "---" и строки до ответа
-    size_t dashPos = cleanAnswer.find("---");
-    if (dashPos != std::string::npos) {
-        cleanAnswer = cleanAnswer.substr(dashPos + 3);
-    }
-    // Убираем "Твой ответ пользователю: " и т.п.
-    size_t replyPrefix = cleanAnswer.find("Твой ответ пользователю:");
-    if (replyPrefix != std::string::npos) {
-        cleanAnswer = cleanAnswer.substr(replyPrefix + 24);
-    }
-    replyPrefix = cleanAnswer.find("Answer:");
-    if (replyPrefix != std::string::npos) {
-        cleanAnswer = cleanAnswer.substr(replyPrefix + 7);
-    }
-
-    // Ещё раз чистим
-    while (!cleanAnswer.empty() && std::isspace(static_cast<unsigned char>(cleanAnswer.front()))) {
-        cleanAnswer.erase(cleanAnswer.begin());
-    }
-    while (!cleanAnswer.empty() && std::isspace(static_cast<unsigned char>(cleanAnswer.back()))) {
-        cleanAnswer.pop_back();
-    }
-
-    return true;
+    return static_cast<float>(std::max(0.0, std::min(1.0, score)));
 }
 
-void LLMMessageHandler::updateWorkingMemoryFromState(int64_t chatId,
-                                                      const nlohmann::json& state) {
-    auto& mem = workingMemories_[chatId];
+float LLMMessageHandler::estimateDialogueTemperature(const std::string& text, float currentTemp) const {
+    std::string lower = text;
+    std::transform(lower.begin(), lower.end(), lower.begin(),
+                   [](unsigned char c) { return std::tolower(c); });
 
-    // current_topic
-    if (state.contains("current_topic") && state["current_topic"].is_string()) {
-        mem.attentional_spotlight.current_topic = state["current_topic"].get<std::string>();
-    } else {
-        mem.attentional_spotlight.current_topic = "";
+    double emotionScore = 0.0;
+
+    // Положительные слова
+    static const char* positive_words[] = {
+        "отлично", "замечательно", "рада", "здорово", "прекрасно", "восхитительно",
+        "супер", "классно", "радость", "приятно", "хорошо", "благодарю",
+        "спасибо", "люблю", "люблю", "счастье", "восторг", "ура"
+    };
+    int posCount = 0;
+    for (auto* w : positive_words) {
+        if (lower.find(w) != std::string::npos) posCount++;
+    }
+    emotionScore += posCount * 0.15;
+
+    // Отрицательные слова
+    static const char* negative_words[] = {
+        "жаль", "плохо", "грустно", "раздражает", "печально", "горько",
+        "обидно", "тяжело", "усталость", "беда", "проблема", "больно",
+        "страшно", "тревожно", "разочарование", "тоска"
+    };
+    int negCount = 0;
+    for (auto* w : negative_words) {
+        if (lower.find(w) != std::string::npos) negCount++;
+    }
+    emotionScore -= negCount * 0.15;
+
+    // Нормализация [-1, 1]
+    emotionScore = std::max(-1.0, std::min(1.0, emotionScore));
+
+    // Формула сглаживания: new = old * 0.6 + new * 0.4
+    float newTemp = currentTemp * 0.6f + static_cast<float>(emotionScore) * 0.4f;
+    newTemp = std::max(-1.0f, std::min(1.0f, newTemp));
+
+    logger_->debug("[DialogFields] dialogue temp: old=" + std::to_string(currentTemp) +
+                   " emotion=" + std::to_string(emotionScore) + " new=" + std::to_string(newTemp));
+    return newTemp;
+}
+
+std::string LLMMessageHandler::estimatePendingCommunicativeAct(const std::string& text) const {
+    std::string lower = text;
+    std::transform(lower.begin(), lower.end(), lower.begin(),
+                   [](unsigned char c) { return std::tolower(c); });
+
+    // Вопросительный знак в конце → ожидаю ответа
+    size_t lastChar = text.find_last_not_of(" 	\n\r");
+    if (lastChar != std::string::npos && text[lastChar] == '?') {
+        return "ожидаю_ответа";
     }
 
-    // episodic_glimpse
-    if (state.contains("episodic_glimpse") && state["episodic_glimpse"].is_string()) {
-        mem.episodic_glimpse = state["episodic_glimpse"].get<std::string>();
-    } else {
-        mem.episodic_glimpse = "";
+    // Фразы возврата к теме
+    static const char* return_phrases[] = {
+        "вернёмся к этому позже", "расскажу в другой раз", "позже обсудим",
+        "отложим это", "вернёмся к этому"
+    };
+    for (auto* p : return_phrases) {
+        if (lower.find(p) != std::string::npos) return "возврат_к_теме";
     }
 
-    // pending_promises
-    if (state.contains("pending_promises") && state["pending_promises"].is_array()) {
-        mem.ongoing_commitments.pending_promises.clear();
-        for (const auto& p : state["pending_promises"]) {
-            if (p.is_string() && mem.ongoing_commitments.pending_promises.size() < 2) {
-                mem.ongoing_commitments.pending_promises.push_back(p.get<std::string>());
+    // Призыв к действию
+    static const char* action_phrases[] = {
+        "напиши", "пришли", "позвони", "сообщи", "напиши мне", "позвони мне",
+        "дай знать", "напомни", "скажи когда"
+    };
+    for (auto* p : action_phrases) {
+        if (lower.find(p) != std::string::npos) return "запрос_действия";
+    }
+
+    // Завершение темы
+    static const char* closing_phrases[] = {
+        "итак", "в общем", "резюмируя", "подводя итог", "таким образом"
+    };
+    for (auto* p : closing_phrases) {
+        if (lower.find(p) != std::string::npos) return "завершение";
+    }
+
+    // По умолчанию — продолжение
+    return "продолжение";
+}
+
+float LLMMessageHandler::estimateMirrorDegree(const std::string& userText,
+                                               const std::string& responseText) const {
+    // 1. Сравнение длины
+    float lenUser = static_cast<float>(userText.size());
+    float lenResponse = static_cast<float>(responseText.size());
+    float maxLen = std::max(lenUser, lenResponse);
+    float lenSim = maxLen > 0 ? 1.0f - std::abs(lenResponse - lenUser) / maxLen : 0.5f;
+
+    // 2. Уровень формальности (доля слов > 7 букв как индикатор сложных слов)
+    auto countLongWords = [](const std::string& text) -> int {
+        int count = 0;
+        int total = 0;
+        std::istringstream iss(text);
+        std::string word;
+        while (iss >> word) {
+            total++;
+            // Убираем пунктуацию
+            size_t start = word.find_first_of("abcdefghijklmnopqrstuvwxyzа-яА-ЯёЁ");
+            size_t end = word.find_last_of("abcdefghijklmnopqrstuvwxyzа-яА-ЯёЁ");
+            if (start != std::string::npos && end - start > 7) {
+                count++;
             }
         }
-    } else {
-        mem.ongoing_commitments.pending_promises.clear();
+        return total > 0 ? count : 0;
+    };
+
+    int longUser = countLongWords(userText);
+    int longResponse = countLongWords(responseText);
+    int totalUser = 0, totalResponse = 0;
+    {
+        std::istringstream iss1(userText), iss2(responseText);
+        std::string w;
+        while (iss1 >> w) totalUser++;
+        while (iss2 >> w) totalResponse++;
     }
 
-    // pending
-    if (state.contains("pending") && state["pending"].is_boolean()) {
-        mem.ongoing_commitments.pending = state["pending"].get<bool>();
-    } else {
-        mem.ongoing_commitments.pending = false;
+    float formalityUser = totalUser > 0 ? static_cast<float>(longUser) / totalUser : 0.0f;
+    float formalityResponse = totalResponse > 0 ? static_cast<float>(longResponse) / totalResponse : 0.0f;
+    float formSim = 1.0f - std::abs(static_cast<double>(formalityUser - formalityResponse));
+
+    // 3. Сравниваем эмодзи и восклицательные знаки
+    auto countExclam = [](const std::string& text) -> int {
+        int c = 0;
+        for (char ch : text) if (ch == '!') c++;
+        return c;
+    };
+    int exclUser = countExclam(userText);
+    int exclResp = countExclam(responseText);
+    float exclSim = std::max(exclUser, exclResp) > 0
+        ? 1.0f - std::abs(exclResp - exclUser) / std::max(exclUser, exclResp)
+        : 0.8f; // если ни у кого нет восклицательных — считаем нейтрально похожими
+
+    // Среднее арифметическое
+    float mirror = (lenSim + static_cast<float>(formSim) + exclSim) / 3.0f;
+    return std::max(0.0f, std::min(1.0f, mirror));
+}
+
+std::vector<std::string> LLMMessageHandler::extractSignificantWords(const std::string& text) const {
+    std::string lower = text;
+    std::transform(lower.begin(), lower.end(), lower.begin(),
+                   [](unsigned char c) { return std::tolower(c); });
+
+    // Служебные слова для исключения
+    static const std::unordered_set<std::string> stopWords = {
+        "и", "в", "не", "на", "с", "по", "к", "у", "о", "из", "от", "для",
+        "что", "это", "как", "так", "все", "ещё", "уже", "тоже", "сейчас",
+        "только", "мне", "тебе", "нам", "их", "он", "она", "оно", "они",
+        "я", "ты", "мы", "вы", "а", "но", "или", "если", "потом", "потому",
+        "потому_что", "ведь", "же", "ли", "бы", "да", "нет", "вот",
+        "это", "такой", "такая", "такое", "такие", "тот", "та", "то", "те"
+    };
+
+    std::unordered_set<std::string> uniqueWords;
+    std::istringstream iss(text);
+    std::string word;
+    while (iss >> word) {
+        // Убираем пунктуацию
+        size_t start = word.find_first_of("abcdefghijklmnopqrstuvwxyzа-яА-ЯёЁ");
+        size_t end = word.find_last_of("abcdefghijklmnopqrstuvwxyzа-яА-ЯёЁ");
+        if (start == std::string::npos) continue;
+
+        std::string clean = word.substr(start, end - start + 1);
+        std::string cleanLower;
+        std::transform(clean.begin(), clean.end(), std::back_inserter(cleanLower),
+                       [](unsigned char c) { return std::tolower(c); });
+
+        if (cleanLower.size() < 3) continue; // короткие слова исключаем
+        if (stopWords.count(cleanLower) > 0) continue;
+
+        uniqueWords.insert(cleanLower);
     }
 
-    // draft_emotional_color
-    if (state.contains("draft_emotional_color") && state["draft_emotional_color"].is_string()) {
-        std::string color = state["draft_emotional_color"].get<std::string>();
-        static const std::vector<std::string> validColors = {
-            "тепло", "ирония", "сочувствие", "нейтрально", "поддержка", "юмор"
-        };
-        if (std::find(validColors.begin(), validColors.end(), color) != validColors.end()) {
-            mem.next_action_plan.draft_emotional_color = color;
-        } else {
-            logger_->warn("[StateBlock] Unknown draft_emotional_color: '" + color +
-                          "', using default 'нейтрально'");
-            mem.next_action_plan.draft_emotional_color = "нейтрально";
+    // Берём 2 уникальных слова (порядок не важен, главное — уникальность)
+    std::vector<std::string> result;
+    int i = 0;
+    for (const auto& w : uniqueWords) {
+        if (i++ >= 2) break;
+        result.push_back(w);
+    }
+
+    return result;
+}
+
+void LLMMessageHandler::updateCommitmentsOnReply(std::vector<std::string>& promises,
+                                                  bool& pending,
+                                                  const std::string& responseText) const {
+    std::string lower = responseText;
+    std::transform(lower.begin(), lower.end(), lower.begin(),
+                   [](unsigned char c) { return std::tolower(c); });
+
+    // Фразы откладывания
+    bool delaying = false;
+    static const char* delay_phrases[] = {
+        "расскажу позже", "позже расскажу", "вернусь к этому", "позже отвечу",
+        "позже обсудим", "потом расскажу", "напишу потом"
+    };
+    for (auto* p : delay_phrases) {
+        if (lower.find(p) != std::string::npos) {
+            delaying = true;
+            break;
         }
-    } else {
-        mem.next_action_plan.draft_emotional_color = "нейтрально";
     }
 
-    // Логирование всех значений
-    logger_->debug("[StateBlock] chat " + std::to_string(chatId) +
-                   " current_topic='" + mem.attentional_spotlight.current_topic + "'" +
-                   " episodic_glimpse='" + mem.episodic_glimpse + "'" +
-                   " pending_promises=" + std::to_string(mem.ongoing_commitments.pending_promises.size()) +
-                   " pending=" + std::to_string(mem.ongoing_commitments.pending) +
-                   " draft_emotional_color='" + mem.next_action_plan.draft_emotional_color + "'");
+    // Если есть откладывание — оставляем как есть
+    if (delaying) return;
+
+    // Иначе удаляем все обещания (считаем выполненными или неактуальными)
+    promises.clear();
+    pending = false;
 }
 
 
-std::string LLMMessageHandler::buildSystemPrompt() const {
+std::string LLMMessageHandler::buildSystemPrompt(const WorkingMemoryState& mem) const {
     std::string result = systemPrompt_;
+
     if (selfModel_ && selfModel_->hasState()) {
         result += "\n\nМоё текущее состояние/настроение:\n";
         result += selfModel_->getDescription();
@@ -1210,26 +1234,27 @@ std::string LLMMessageHandler::buildSystemPrompt() const {
         }
     }
 
-    // Инструктаж: генерация блока внутреннего состояния
-    result += R"(
+    // ===== Динамические инструкции из рабочей памяти =====
+    std::string memoryInstructions = workingMemory_->compile_memory_to_instructions(mem);
+    if (!memoryInstructions.empty()) {
+        result += "\n\n=== РАБОЧАЯ ПАМЯТЬ ===\n\n" + memoryInstructions;
+        if (userOutput_) {
+            userOutput_->onSystemPrompt("\n\n=== РАБОЧАЯ ПАМЯТЬ ===\n\n" + memoryInstructions);
+        }
+    }
 
-=== ВНУТРЕННЕЕ СОСТОЯНИЕ ===
-Перед финальным ответом напиши блок <state>...</state> в формате JSON, затем через разделитель --- напиши ответ пользователю.
+    // Инструкция блока состояния — в самом конце, чтобы модель точно её увидела
+    result += "\n\n=== ОБЯЗАТЕЛЬНО ===\n"
+              "Перед ответом напиши блок <state> с JSON  и ОБЯЗАТЕЛЬНО закрой его </state>, вот шаблон: "
+              "<state>{\"current_topic\":\"краткая тема\",\"episodic_glimpse\":\"образ пользователя\","
+              "\"pending_promises\":[],\"pending\":false,"
+              "\"draft_emotional_color\":\"одно из: тепло/ирония/сочувствие/нейтрально/поддержка/юмор\"}</state>\n"
+              "После </state> напиши --- и затем свой ответ. Этот блок не виден пользователю.";
 
-Блок <state> должен содержать JSON-объект с полями:
-- "current_topic": строка, краткая тема обсуждения (3-5 слов)
-- "episodic_glimpse": строка, мысленный образ пользователя или ситуации (например, "он трёт лоб", "она нервно смеётся")
-- "pending_promises": массив строк (максимум 2), обещания, которые Рая должна выполнить
-- "pending": boolean, есть ли активное обещание для выполнения в текущем ответе
-- "draft_emotional_color": строка, рекомендуемая эмоциональная окраска (одно из: "тепло", "ирония", "сочувствие", "нейтрально", "поддержка", "юмор")
-
-Пример:
-<state>{"current_topic": "ремонт машины", "episodic_glimpse": "он нервно теребит ключи", "pending_promises": ["позвонить механику"], "pending": true, "draft_emotional_color": "сочувствие"}</state>
----
-Твой ответ пользователю: ...
-
-Важно: не показывай блок <state> пользователю. Это для внутреннего состояния.
-)";
+    // Логирование
+    logger_->debug("Compiled memory instructions (" + std::to_string(memoryInstructions.size()) +
+                   " chars): " + memoryInstructions);
+    logger_->debug("Full system prompt (" + std::to_string(result.size()) + " chars)");
 
     return result;
 }

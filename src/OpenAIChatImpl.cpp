@@ -9,6 +9,39 @@
 
 using json = nlohmann::json;
 
+// Санитизация UTF-8: заменяет невалидные байты на '?'
+static void sanitizeUtf8(std::string& str) {
+    std::string result;
+    result.reserve(str.size());
+    for (size_t i = 0; i < str.size(); ++i) {
+        unsigned char c = static_cast<unsigned char>(str[i]);
+
+        if ((c & 0x80) == 0x00) {
+            result += str[i];
+        } else if ((c & 0xE0) == 0xC0) {
+            if (i + 1 < str.size() && (static_cast<unsigned char>(str[i + 1]) & 0xC0) == 0x80) {
+                result += str[i]; result += str[i + 1]; i++;
+            } else result += '?';
+        } else if ((c & 0xF0) == 0xE0) {
+            if (i + 2 < str.size() &&
+                (static_cast<unsigned char>(str[i + 1]) & 0xC0) == 0x80 &&
+                (static_cast<unsigned char>(str[i + 2]) & 0xC0) == 0x80) {
+                result += str[i]; result += str[i + 1]; result += str[i + 2]; i += 2;
+            } else result += '?';
+        } else if ((c & 0xF8) == 0xF0) {
+            if (i + 3 < str.size() &&
+                (static_cast<unsigned char>(str[i + 1]) & 0xC0) == 0x80 &&
+                (static_cast<unsigned char>(str[i + 2]) & 0xC0) == 0x80 &&
+                (static_cast<unsigned char>(str[i + 3]) & 0xC0) == 0x80) {
+                result += str[i]; result += str[i + 1]; result += str[i + 2]; result += str[i + 3]; i += 3;
+            } else result += '?';
+        } else {
+            result += '?';
+        }
+    }
+    str = std::move(result);
+}
+
 // Callback для записи ответа
 static size_t WriteCallback(void* contents, size_t size, size_t nmemb, void* userp) {
     size_t totalSize = size * nmemb;
@@ -23,16 +56,22 @@ OpenAIChatImpl::OpenAIChatImpl(const Endpoint& endpoint, const std::string& mode
 OpenAIChatImpl::ChatResponse OpenAIChatImpl::chat(const Session& session, const std::vector<Tool>& tools) {
     using json = nlohmann::json;
     logger_->debug("OpenAIChatImpl::chat() called");
+    logger_->debug("OpenAIChatImpl: system prompt size=" + std::to_string(session.systemPrompt.size()) +
+                   " messages=" + std::to_string(session.messages.size()));
 
     json requestBody;
     requestBody["model"] = model_;
     requestBody["messages"] = json::array();
 
-    // Добавляем системный промпт
-    if (!session.systemPrompt.empty()) {
+    // Добавляем системный промпт (санитизируем UTF-8)
+    std::string sanitizedPrompt = session.systemPrompt;
+    sanitizeUtf8(sanitizedPrompt);
+    logger_->debug("OpenAIChatImpl: sanitized system prompt size=" + std::to_string(sanitizedPrompt.size()));
+
+    if (!sanitizedPrompt.empty()) {
         json systemMsg;
         systemMsg["role"] = "system";
-        systemMsg["content"] = session.systemPrompt;
+        systemMsg["content"] = sanitizedPrompt;
         requestBody["messages"].push_back(systemMsg);
     }
 
@@ -48,7 +87,10 @@ OpenAIChatImpl::ChatResponse OpenAIChatImpl::chat(const Session& session, const 
             default: continue;
         }
         msgJson["role"] = roleStr;
-        msgJson["content"] = msg.content;
+        // Санитизируем каждый контент сообщения
+        std::string sanitizedContent = msg.content;
+        sanitizeUtf8(sanitizedContent);
+        msgJson["content"] = sanitizedContent;
         if (msg.role == Role::Tool && !msg.tool_call_id.empty()) {
             msgJson["tool_call_id"] = msg.tool_call_id;
         }
@@ -70,7 +112,7 @@ OpenAIChatImpl::ChatResponse OpenAIChatImpl::chat(const Session& session, const 
     }
 
     requestBody["temperature"] = 0.7;
-    requestBody["max_tokens"] = 1000;
+    requestBody["max_tokens"] = 4000;
 
     std::string body = requestBody.dump();
 
@@ -152,6 +194,7 @@ OpenAIChatImpl::ChatResponse OpenAIChatImpl::chat(const Session& session, const 
 
         // Проверяем наличие tool_calls
         if (message.contains("tool_calls") && !message["tool_calls"].empty()) {
+            logger_->debug("LLM returned " + std::to_string(message["tool_calls"].size()) + " tool_calls");
             for (const auto& tc : message["tool_calls"]) {
                 ToolCall call;
                 call.id = tc["id"].get<std::string>();
@@ -166,9 +209,12 @@ OpenAIChatImpl::ChatResponse OpenAIChatImpl::chat(const Session& session, const 
                 }
                 result.tool_calls.push_back(call);
             }
+            logger_->debug("Tool calls parsed: " + std::to_string(result.tool_calls.size()));
         } else if (message.contains("content") && message["content"].is_string()) {
             result.content = message["content"].get<std::string>();
+            logger_->debug("LLM returned text content, size=" + std::to_string(result.content.size()));
         } else {
+            logger_->error("Unexpected response format: no tool_calls and no content");
             throw std::runtime_error("Unexpected response format");
         }
 

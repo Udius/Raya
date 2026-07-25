@@ -62,6 +62,7 @@ target_include_directories(event_queue PUBLIC include)
 add_library(telegram
     src/TelegramClient.cpp
     src/MockTelegramClient.cpp
+    src/NetworkPing.cpp
 )
 target_include_directories(telegram PUBLIC include)
 target_include_directories(telegram PRIVATE ${TDLIB_INCLUDE_DIR})
@@ -77,6 +78,7 @@ add_library(core
     src/AgentMainLoop.cpp
     src/EchoMessageHandler.cpp
     src/LLMMessageHandler.cpp
+    src/WorkingMemory.cpp
     src/OpenAIChatImpl.cpp
     src/ToolRegistry.cpp
     src/UserOutput.cpp

@@ -26,6 +26,9 @@ public:
     void onToolResult(const std::string& result);
     void onReplySent(const std::string& text);
 
+    // Для логирования системного промпта
+    void onSystemPrompt(const std::string& prompt);
+
     // Для deep режима (заглушка)
     void onThought(const std::string& thought);
 

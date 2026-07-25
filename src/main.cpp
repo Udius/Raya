@@ -42,13 +42,37 @@ void signalHandler(int) {
 void runConnect(std::shared_ptr<telegram::ITelegramClient> client,
                 const telegram::TdConfig& tdConfig,
                 std::shared_ptr<common::ILogger> logger) {
-    try {
-        logger->info("Connecting to Telegram...");
-        client->connect(tdConfig).wait();
-        logger->info("Connected successfully.");
-        connected = true;
-    } catch (const std::exception& e) {
-        logger->error("Connection failed: " + std::string(e.what()));
+    while (!shutdownRequested.load()) {
+        try {
+            logger->info("Connecting to Telegram...");
+            auto future = client->connect(tdConfig);
+            auto status = future.wait_for(std::chrono::seconds(10));
+            if (status == std::future_status::timeout) {
+                logger->warn("Не удалось создать соединение с серверами телеграмм, проверьте соединение с интернетом");
+                std::this_thread::sleep_for(std::chrono::seconds(5));
+                continue;
+            }
+            if (status == std::future_status::ready) {
+                future.get();
+            }
+
+            // Проверяем реальное подключение к серверам Telegram
+            logger->info("Verifying connection to Telegram servers...");
+            auto pingFuture = client->ping();
+            auto pingStatus = pingFuture.wait_for(std::chrono::seconds(5));
+            if (pingStatus == std::future_status::ready && pingFuture.get()) {
+                logger->info("Connected successfully.");
+                connected = true;
+                break;
+            } else {
+                logger->warn("Не удалось создать соединение с серверами телеграмм, проверьте соединение с интернетом");
+                std::this_thread::sleep_for(std::chrono::seconds(5));
+                continue;
+            }
+        } catch (const std::exception& e) {
+            logger->warn("Не удалось создать соединение с серверами телеграмм, проверьте соединение с интернетом");
+            std::this_thread::sleep_for(std::chrono::seconds(5));
+        }
     }
 }
 
@@ -226,21 +250,22 @@ int main() {
 
         // Загрузка системного промпта из файла
         std::string systemPrompt;
-        std::filesystem::path promptPath = "prompts/system.md";
+        std::filesystem::path promptPath = "../prompts/system.md";
         if (std::filesystem::exists(promptPath)) {
             std::ifstream file(promptPath);
             std::stringstream buffer;
             buffer << file.rdbuf();
             systemPrompt = buffer.str();
-            logger->debug("System prompt loaded from " + promptPath.string());
         } else {
             // Создаём дефолтный промпт
             std::filesystem::create_directories("prompts");
             std::ofstream file(promptPath);
             systemPrompt =
-                "Ты — Рая, виртуальный ассистент с живым и дружелюбным характером.\n"
-                "Отвечай на вопросы кратко, по делу, но с теплотой. Ты помогаешь пользователю,\n"
-                "общаешься на русском языке, если пользователь пишет на русском, иначе на языке пользователя.";
+                "Ты — девушка Рая с дружелюбным характером. Ты общаешься с разными людьми через мессенджер теллеграмм, учитывай это при форматировании ответа.\n"
+                "Отвечай на вопросы кратко, по делу, но с теплотой. Ты не должна говорить о себе, как об ИИ или LLM, если только пользователь прямо не спрашивает тебя об этом.\n"
+                "Твой основной язык - русский, если пользователь не просит тебя ответить на другом языке - отвечай на русском.\n"
+                "Твоя задача - писать ответы максимально человекоподобно. Можешь иногда использовать междометия, в очень редких эмоциональных случаях - мат.\n"
+                "Живое общение также подразумевает, что ты не будешь всегда задавать собеседнику встречные вопросы, лишь бы диалог продолжался. Ты задаёшь вопросы, только когда находишь действительно интересным для себя узнать что-то от собеседника";
             file << systemPrompt;
             logger->warn("Created default system prompt in " + promptPath.string());
         }
@@ -307,6 +332,64 @@ int main() {
             userOutput
         );
         std::thread loopThread([&loop]() { loop.run(); });
+
+        // Поток мониторинга соединения – переподключение при потере связи
+        auto telegramApiId = cfg.telegram.api_id;
+        auto telegramApiHash = cfg.telegram.api_hash;
+        auto telegramDbDir = cfg.telegram.database_directory;
+        std::thread monitorThread([client, logger,
+                                    telegramApiId, telegramApiHash, telegramDbDir]() {
+            int consecutive_failures = 0;
+            while (!shutdownRequested.load()) {
+                std::this_thread::sleep_for(std::chrono::seconds(10));
+                if (shutdownRequested.load()) break;
+                
+                // Делаем реальный ping — проверяем связность с серверами
+                try {
+                    auto pingFuture = client->ping();
+                    auto pingStatus = pingFuture.wait_for(std::chrono::seconds(5));
+                    if (pingStatus == std::future_status::ready && pingFuture.get()) {
+                        // Пинг успешен — сбрасываем счётчик ошибок
+                        if (consecutive_failures > 0) {
+                            logger->info("Connection recovered after ping check");
+                        }
+                        consecutive_failures = 0;
+                    } else {
+                        // Пинг не прошёл — увеличиваем счётчик
+                        consecutive_failures++;
+                        logger->info("Ping check failed (failure #" + std::to_string(consecutive_failures) + ")");
+                        
+                        // После 2 неудачных пингов — считаем связь потерянной
+                        if (consecutive_failures >= 2) {
+                            logger->warn("Соединение с Telegram потеряно, пробуем переподключиться...");
+                            connected = false;
+                            try {
+                                telegram::TdConfig tdConfig;
+                                tdConfig.api_id = telegramApiId;
+                                tdConfig.api_hash = telegramApiHash;
+                                tdConfig.database_directory = telegramDbDir;
+                                auto future = client->connect(tdConfig);
+                                auto status = future.wait_for(std::chrono::seconds(10));
+                                if (status == std::future_status::ready) {
+                                    future.get();
+                                    logger->info("Переподключение к Telegram успешно.");
+                                    connected = true;
+                                    consecutive_failures = 0;
+                                } else {
+                                    logger->warn("Не удалось создать соединение с серверами телеграмм, проверьте соединение с интернетом");
+                                }
+                            } catch (const std::exception& e) {
+                                logger->warn("Не удалось создать соединение с серверами телеграмм, проверьте соединение с интернетом");
+                            }
+                        }
+                    }
+                } catch (const std::exception& e) {
+                    consecutive_failures++;
+                    logger->warn("Ping exception: " + std::string(e.what()));
+                }
+            }
+        });
+        monitorThread.detach();
 
         // Запускаем поток консольных команд
         std::thread cmdThread(consoleCommandsLoop, std::ref(shutdownRequested));

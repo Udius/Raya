@@ -54,20 +54,34 @@ private:
     std::vector<IOpenAIChat::Message>& getHistory(int64_t chatId);
     void saveHistoryForUser(int64_t chatId, const std::vector<IOpenAIChat::Message>& history) const;
     void loadHistoryForUser(int64_t chatId);
-
     std::string historyFilePathForUser(int64_t chatId) const;
 
-    // Управление рабочей памятью
-    WorkingMemory& getWorkingMemory(int64_t chatId);
-    void saveWorkingMemory(int64_t chatId) const;
-    void loadWorkingMemory(int64_t chatId);
-    std::string workingMemoryFilePath(int64_t chatId) const;
+    // Построение системного промпта (использует selfModel_ и systemPrompt_)
+    std::string buildSystemPrompt(const WorkingMemoryState& mem) const;
 
-private:
-    // Внутренний метод сериализации (без блокировки мьютекса)
-    void saveWorkingMemoryInternal(int64_t chatId, const WorkingMemory& mem) const;
+    // Определение стиля последнего высказывания пользователя
+    std::string determine_user_utterance_style(const std::string& text) const;
 
-    std::string buildSystemPrompt() const;
+    // --- Интенция (эмбеддинговый классификатор) ---
+    void loadIntentExamples();
+    void loadDefaultIntents();
+    std::string computeSha256(const std::string& data) const;
+    bool loadCacheFromFile();
+    bool saveCacheToFile();
+    double cosineSimilarity(const std::vector<float>& a, const std::vector<float>& b);
+    std::string classifyIntent(const std::string& text);
+
+    // --- Эвристики ---
+    bool detectSarcasm(const std::string& text);
+    double estimateCognitiveLoad(const std::string& text);
+
+    // --- Обновление полей диалога на основе ответа ---
+    float estimateSelfConfidence(const std::string& text) const;
+    float estimateDialogueTemperature(const std::string& text, float currentTemp) const;
+    std::string estimatePendingCommunicativeAct(const std::string& text) const;
+    float estimateMirrorDegree(const std::string& userText, const std::string& responseText) const;
+    std::vector<std::string> extractSignificantWords(const std::string& text) const;
+    void updateCommitmentsOnReply(std::vector<std::string>& promises, bool& pending, const std::string& responseText) const;
 
     // Поля
     std::shared_ptr<EmbeddingClient> embeddingClient_;
@@ -85,35 +99,13 @@ private:
     std::shared_ptr<ToolRegistry> toolRegistry_;
     std::vector<IOpenAIChat::Tool> availableTools_;
 
-    // Рабочая память по чатам
-    std::unordered_map<int64_t, WorkingMemory> workingMemories_;
-    mutable std::mutex workingMemMutex_;
+    // Рабочая память (вынесена в отдельный класс)
+    std::shared_ptr<WorkingMemory> workingMemory_;
 
-    // Вычисление дельты времени с последнего сообщения
-    float compute_proximal_time_delta(int64_t chatId, WorkingMemory& mem);
-
-    // Определение стиля последнего высказывания пользователя
-    std::string determine_user_utterance_style(const std::string& text) const;
-
-    // --- Интенция (эмбеддинговый классификатор) ---
+    // Эмбеддинги интенций
     std::unordered_map<std::string, std::vector<float>> intentEmbeddings_;
     double intentThreshold_ = 0.7;
     bool rebuildIntentCache_ = false;
-    void loadIntentExamples();
-    void loadDefaultIntents();
-    std::string computeSha256(const std::string& data) const;
-    bool loadCacheFromFile();
-    bool saveCacheToFile();
-    double cosineSimilarity(const std::vector<float>& a, const std::vector<float>& b);
-    std::string classifyIntent(const std::string& text);
-
-    // --- Эвристики ---
-    bool detectSarcasm(const std::string& text);
-    double estimateCognitiveLoad(const std::string& text);
-
-    // --- Извлечение состояния из ответа LLM ---
-    bool extractStateBlock(const std::string& response, std::string& stateJson, std::string& cleanAnswer);
-    void updateWorkingMemoryFromState(int64_t chatId, const nlohmann::json& state);
 
     static constexpr int MAX_TOOL_ITERATIONS = 5;
 };

@@ -1,31 +1,34 @@
 {
   "attentional_spotlight": {
-    "current_topic": "приветствие и знакомство",
+    "current_topic": "мой рассказ о себе по запросу пользователя",
     "referential_chain": []
   },
   "attributed_intent": {
-    "cognitive_load": 0.12333333492279053,
+    "cognitive_load": 0.10333333164453506,
     "user_immediate_goal": ""
   },
-  "episodic_glimpse": "пользователь пишет приветствия и вопросы",
-  "mirror_degree": 0.0,
+  "episodic_glimpse": "Сергей после недосыпа уезжает на озеро, настроение нормальное, хочет узнать меня поближе",
+  "mirror_degree": 0.4305276870727539,
   "next_action_plan": {
     "draft_emotional_color": "тепло",
-    "pending_communicative_act": ""
+    "pending_communicative_act": "запрос_действия"
   },
   "ongoing_commitments": {
     "pending": false,
     "pending_promises": []
   },
-  "proximal_time_delta": 0.0,
+  "proximal_time_delta": -7438371328.0,
   "proximal_triggers": {
-    "last_user_utterance_style": "question"
+    "last_user_utterance_style": "neutral"
   },
-  "repetition_guard": [],
+  "repetition_guard": [
+    "цвет?",
+    "разозлилас?"
+  ],
   "response_urgency": 0.0,
-  "self_confidence_estimate": 0.0,
+  "self_confidence_estimate": 0.699999988079071,
   "tonal_homeostasis": {
-    "dialogue_temperature": 0.0,
+    "dialogue_temperature": 0.06019851192831993,
     "sarcasm_risk_flag": false
   },
   "turn_ownership": "agent"

@@ -52,6 +52,8 @@ public:
     void onAuthStateChanged(AuthStateCallback callback) override;
 
     AuthState getAuthState() const override;
+    bool isConnected() const override;
+    AFuture<bool> ping() override;
     void setRetryPolicy(const RetryPolicy& policy) override;
 
     // ----- Дополнительные методы для тестов -----

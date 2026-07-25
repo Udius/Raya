@@ -167,6 +167,16 @@ AuthState MockTelegramClient::getAuthState() const {
     return authState_.load();
 }
 
+bool MockTelegramClient::isConnected() const {
+    return authState_.load() != AuthState::LoggedOut;
+}
+
+AFuture<bool> MockTelegramClient::ping() {
+    std::promise<bool> p;
+    p.set_value(true); // Mock всегда возвращает true
+    return p.get_future();
+}
+
 void MockTelegramClient::setRetryPolicy(const RetryPolicy& policy) {
     policy_ = policy;
 }

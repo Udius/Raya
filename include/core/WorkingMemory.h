@@ -4,10 +4,23 @@
 #include <vector>
 #include <cstdint>
 #include <chrono>
+#include <memory>
+#include <unordered_map>
+#include <mutex>
+#include <nlohmann/json.hpp>
+
+namespace common {
+    class ILogger;
+}
 
 namespace core {
 
-struct WorkingMemory {
+// Вспомогательная функция: санитизация невалидных UTF-8 байтов
+void sanitize_utf8_standalone(std::string& str);
+
+// ======================== Структура данных (состояние памяти чата) ========================
+
+struct WorkingMemoryState {
     // --- Внимательный прожектор ---
     struct {
         std::string current_topic = "";
@@ -89,6 +102,57 @@ struct WorkingMemory {
         mirror_degree = 0.0f;
         last_message_time = std::chrono::system_clock::time_point::min();
     }
+};
+
+// ======================== Класс-менеджер (работа с файлами и кэшем) ========================
+
+class WorkingMemory {
+public:
+    // Конструктор: data_dir — директория для файлов memory_*.json
+    explicit WorkingMemory(const std::string& data_dir = "../data/chats",
+                           std::shared_ptr<common::ILogger> logger = nullptr);
+
+    // Получить память чата (загружает из файла при первом обращении)
+    WorkingMemoryState& get_memory(int64_t chatId);
+
+    // Сохранить память чата на диск
+    void save_memory(int64_t chatId);
+
+    // Сохранить ВСЕ загруженные памяти
+    void save_all();
+
+    // Явно загрузить память чата
+    void load_memory(int64_t chatId);
+
+    // Путь к файлу памяти
+    std::string file_path(int64_t chatId) const;
+
+    // Обновить память чата из JSON-блока <state> (ответ LLM)
+    void update_from_state(int64_t chatId, const nlohmann::json& state);
+
+    // Вычислить временную дельту с последнего сообщения
+    float compute_proximal_time_delta(int64_t chatId, WorkingMemoryState& mem);
+
+    // Санитизация невалидных UTF-8 байтов
+    void sanitize_utf8(std::string& str) const;
+
+    // Извлечь блок <state>...</state> из ответа LLM (статический)
+    static bool extract_state_block(const std::string& response,
+                                    std::string& state_json,
+                                    std::string& clean_answer);
+
+    // Компилировать состояние памяти в текстовые инструкции для системного промпта
+    std::string compile_memory_to_instructions(const WorkingMemoryState& mem) const;
+
+private:
+    // Внутренние методы (без блокировки — вызываются уже внутри lock)
+    void save_memory_internal(int64_t chatId, const WorkingMemoryState& mem) const;
+    void load_memory_internal(int64_t chatId, WorkingMemoryState& mem) const;
+
+    std::string data_dir_;
+    std::unordered_map<int64_t, WorkingMemoryState> memories_;
+    mutable std::mutex mutex_;
+    std::shared_ptr<common::ILogger> logger_;
 };
 
 } // namespace core

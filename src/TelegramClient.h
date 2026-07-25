@@ -47,16 +47,17 @@ public:
     void onAuthStateChanged(AuthStateCallback callback) override;
 
     AuthState getAuthState() const override;
+    bool isConnected() const override;
+    AFuture<bool> ping() override;
     void setRetryPolicy(const RetryPolicy& policy) override;
 
     void setLogger(std::shared_ptr<common::ILogger> logger);
 
 private:
-    std::promise<void> connect_promise_;
-    std::future<void> connect_future_;
-    bool connect_ready_ = false;
-    std::mutex connect_mutex_;
-    std::condition_variable connect_cv_;
+    std::shared_ptr<std::promise<void>> connectCompletePromise_;
+    std::future<void> connectCompleteFuture_;
+    std::atomic<bool> isNetworkConnected_{false};
+    std::atomic<bool> authReady_{false};
     int64_t my_id_ = 0;
     
     std::shared_ptr<common::ILogger> logger_;
@@ -100,10 +101,15 @@ private:
     void processResponse(td::ClientManager::Response response);
     void processUpdate(td::td_api::object_ptr<td::td_api::Object> update);
     void setAuthState(AuthState newState);
+    void setConnectionState(td::td_api::object_ptr<td::td_api::ConnectionState> state);
+    void setConnectionStateReady();
+    void setConnectionStateDisconnected();
 
     AFuture<MessageResult> sendMessageImpl(int64_t chatId, const std::string& text);
 
 private:
+    std::mutex reconnect_mutex_;
+
     struct ListenerEntry {
         std::uint64_t id;
         MessageCallback callback;

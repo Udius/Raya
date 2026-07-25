@@ -115,7 +115,30 @@ void UserOutput::onToolResult(const std::string& result) {
 void UserOutput::onReplySent(const std::string& text) {
     if (level_ < OutputLevel::Main) return;
     if (needEmptyLine_) { printLine(""); needEmptyLine_ = false; }
-    printWithPrefix(">", text);
+    printWithPrefix("> Reply:\n", text);
+    needEmptyLine_ = true;
+}
+
+void UserOutput::onSystemPrompt(const std::string& prompt) {
+    if (level_ < OutputLevel::Main) return;
+    if (needEmptyLine_) { printLine(""); needEmptyLine_ = false; }
+
+    std::string header = "> System prompt (" + std::to_string(prompt.size()) + " chars)";
+    if (useColors_) header = COLOR_GRAY + header + COLOR_RESET;
+    printLine(header);
+
+    printWithPrefix("  ", prompt, useColors_ ? COLOR_GRAY : "");
+
+    /*
+    // Проверяем последний символ
+    if (!prompt.empty()) {
+        unsigned char lastByte = static_cast<unsigned char>(prompt.back());
+        if (lastByte > 127) {
+            printWithPrefix("  [WARN] Last byte: 0x" + std::to_string(lastByte),
+                           useColors_ ? COLOR_YELLOW : "");
+        }
+    }
+    */
     needEmptyLine_ = true;
 }
 
