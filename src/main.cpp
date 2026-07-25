@@ -316,9 +316,15 @@ int main() {
         auto handler = std::make_shared<core::LLMMessageHandler>(
             openAI, logger, systemPrompt, cfg.llm.max_history_tokens,
             toolRegistry, availableTools, userOutput, selfModel,
-            embeddingClient, cfg.self_model.update_after_n_responses,
+            cfg.self_model.update_after_n_responses,
             cfg.features.rebuild_intent_cache
         );
+
+        // Подключаем embeddingClient к WorkingMemory
+        if (embeddingClient) {
+            handler->getWorkingMemory()->set_embedding_client(embeddingClient);
+            handler->getWorkingMemory()->set_rebuild_intent_cache(cfg.features.rebuild_intent_cache);
+        }
 
         logger->info("Starting main agent loop...");
         core::AgentMainLoop loop(

@@ -5,7 +5,6 @@
 #include "common/UserOutput.h"
 #include "core/SelfModelManager.h"
 #include "core/WorkingMemory.h"
-#include "EmbeddingClient.h"
 
 #include <memory>
 #include <functional>
@@ -39,11 +38,13 @@ public:
         const std::vector<IOpenAIChat::Tool>& availableTools = {},
         std::shared_ptr<common::UserOutput> userOutput = nullptr,
         std::shared_ptr<SelfModelManager> selfModel = nullptr,
-        std::shared_ptr<EmbeddingClient> embeddingClient = nullptr,
         int updateAfterNResponses = 5,
         bool rebuildIntentCache = false
     );
     std::string handle(const event::Event& event) override;
+
+    // Доступ к WorkingMemory для подключения зависимостей
+    std::shared_ptr<WorkingMemory> getWorkingMemory() const { return workingMemory_; }
 
 private:
     // Подсчёт токенов и обрезка истории
@@ -56,35 +57,10 @@ private:
     void loadHistoryForUser(int64_t chatId);
     std::string historyFilePathForUser(int64_t chatId) const;
 
-    // Построение системного промпта (использует selfModel_ и systemPrompt_)
-    std::string buildSystemPrompt(const WorkingMemoryState& mem) const;
-
-    // Определение стиля последнего высказывания пользователя
-    std::string determine_user_utterance_style(const std::string& text) const;
-
-    // --- Интенция (эмбеддинговый классификатор) ---
-    void loadIntentExamples();
-    void loadDefaultIntents();
-    std::string computeSha256(const std::string& data) const;
-    bool loadCacheFromFile();
-    bool saveCacheToFile();
-    double cosineSimilarity(const std::vector<float>& a, const std::vector<float>& b);
-    std::string classifyIntent(const std::string& text);
-
-    // --- Эвристики ---
-    bool detectSarcasm(const std::string& text);
-    double estimateCognitiveLoad(const std::string& text);
-
-    // --- Обновление полей диалога на основе ответа ---
-    float estimateSelfConfidence(const std::string& text) const;
-    float estimateDialogueTemperature(const std::string& text, float currentTemp) const;
-    std::string estimatePendingCommunicativeAct(const std::string& text) const;
-    float estimateMirrorDegree(const std::string& userText, const std::string& responseText) const;
-    std::vector<std::string> extractSignificantWords(const std::string& text) const;
-    void updateCommitmentsOnReply(std::vector<std::string>& promises, bool& pending, const std::string& responseText) const;
+    // Определение стиля последнего высказывания пользователя — делегируется WorkingMemory
+    // (оставляю на случай использования вне контекста рабочей памяти)
 
     // Поля
-    std::shared_ptr<EmbeddingClient> embeddingClient_;
     int updateAfterNResponses_;
     int responseCount_ = 0;
     std::shared_ptr<SelfModelManager> selfModel_;
@@ -101,11 +77,6 @@ private:
 
     // Рабочая память (вынесена в отдельный класс)
     std::shared_ptr<WorkingMemory> workingMemory_;
-
-    // Эмбеддинги интенций
-    std::unordered_map<std::string, std::vector<float>> intentEmbeddings_;
-    double intentThreshold_ = 0.7;
-    bool rebuildIntentCache_ = false;
 
     static constexpr int MAX_TOOL_ITERATIONS = 5;
 };
