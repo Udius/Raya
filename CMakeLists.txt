@@ -36,6 +36,8 @@ find_package(ZLIB REQUIRED)
 find_package(GTest REQUIRED)
 find_package(toml11 REQUIRED)
 find_package(CURL REQUIRED)
+find_package(OpenMP REQUIRED)
+find_package(Faiss REQUIRED)
 
 find_path(NLOHMANN_JSON_INCLUDE_DIR NAMES json.hpp PATH_SUFFIXES nlohmann)
 if(NOT NLOHMANN_JSON_INCLUDE_DIR)
@@ -92,6 +94,7 @@ target_link_libraries(core
     event_queue
     telegram
     config
+    rag_memory 
     ${CURL_LIBRARIES}
 )
 
@@ -101,6 +104,21 @@ add_library(config
 target_include_directories(config PUBLIC include)
 target_link_libraries(config
     toml11::toml11
+)
+
+add_library(rag_memory
+    src/RAGMemory.cpp
+    src/EmbeddingClient.cpp
+)
+target_include_directories(rag_memory PUBLIC include)
+target_link_libraries(rag_memory
+    config
+    faiss
+    OpenMP::OpenMP_CXX
+    ${OPENSSL_LIBRARIES}
+    ${ZLIB_LIBRARIES}
+    ${CURL_LIBRARIES}
+    pthread
 )
 
 # ------------------------------------------------------------------

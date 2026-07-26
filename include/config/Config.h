@@ -45,6 +45,15 @@ struct FeaturesConfig {
     bool rebuild_intent_cache = false;
 };
 
+struct RagConfig {
+    int         consolidation_interval_blocks = 1000;
+    int         max_faiss_vectors = 50000;
+    double      utility_threshold = 0.1;
+    double      similarity_threshold = 0.85;
+    bool        use_llm_for_summary = true;
+    std::string llm_summary_model = "meta-llama/llama-4-maverick";
+};
+
 struct Config {
     TelegramConfig telegram;
     AuthConfig auth;
@@ -54,6 +63,7 @@ struct Config {
     SelfModelConfig self_model;
     OutputConfig output;
     FeaturesConfig features;
+    RagConfig rag;
 };
 
 /// Загружает конфигурацию из файла config.toml.

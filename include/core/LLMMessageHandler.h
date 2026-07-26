@@ -5,6 +5,7 @@
 #include "common/UserOutput.h"
 #include "core/SelfModelManager.h"
 #include "core/WorkingMemory.h"
+#include "core/RAGMemory.h"
 
 #include <memory>
 #include <functional>
@@ -39,7 +40,8 @@ public:
         std::shared_ptr<common::UserOutput> userOutput = nullptr,
         std::shared_ptr<SelfModelManager> selfModel = nullptr,
         int updateAfterNResponses = 5,
-        bool rebuildIntentCache = false
+        bool rebuildIntentCache = false,
+        std::shared_ptr<core::RAGMemory> ragMemory = nullptr
     );
     std::string handle(const event::Event& event) override;
 
@@ -77,6 +79,9 @@ private:
 
     // Рабочая память (вынесена в отдельный класс)
     std::shared_ptr<WorkingMemory> workingMemory_;
+
+    // Долговременная RAG-память
+    std::shared_ptr<core::RAGMemory> ragMemory_;
 
     static constexpr int MAX_TOOL_ITERATIONS = 5;
 };

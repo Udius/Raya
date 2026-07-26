@@ -51,6 +51,15 @@ static toml::value createDefaultConfig() {
         {"rebuild_intent_cache", false}
     });
 
+    config["rag"] = toml::value(toml::table{
+        {"consolidation_interval_blocks", 1000},
+        {"max_faiss_vectors", 50000},
+        {"utility_threshold", 0.1},
+        {"similarity_threshold", 0.85},
+        {"use_llm_for_summary", true},
+        {"llm_summary_model", "meta-llama/llama-4-maverick"}
+    });
+
     return toml::value(std::move(config));
 }
 
@@ -107,6 +116,23 @@ Config load(const std::string& path) {
         cfg.llm.api_key = toml::find<std::string>(data, "llm", "api_key");
         cfg.llm.model = toml::find<std::string>(data, "llm", "model");
         cfg.llm.max_history_tokens = toml::find<int>(data, "llm", "max_history_tokens");
+
+        // Загрузка RAG
+        if (data.contains("rag")) {
+            const auto& rag = data.at("rag");
+            cfg.rag.consolidation_interval_blocks = rag.contains("consolidation_interval_blocks") ?
+                toml::get<int>(rag.at("consolidation_interval_blocks")) : 1000;
+            cfg.rag.max_faiss_vectors = rag.contains("max_faiss_vectors") ?
+                toml::get<int>(rag.at("max_faiss_vectors")) : 50000;
+            cfg.rag.utility_threshold = rag.contains("utility_threshold") ?
+                toml::get<double>(rag.at("utility_threshold")) : 0.1;
+            cfg.rag.similarity_threshold = rag.contains("similarity_threshold") ?
+                toml::get<double>(rag.at("similarity_threshold")) : 0.85;
+            cfg.rag.use_llm_for_summary = rag.contains("use_llm_for_summary") ?
+                toml::get<bool>(rag.at("use_llm_for_summary")) : true;
+            cfg.rag.llm_summary_model = rag.contains("llm_summary_model") ?
+                toml::get<std::string>(rag.at("llm_summary_model")) : "meta-llama/llama-4-maverick";
+        }
     } catch (const std::out_of_range& e) {
         std::cerr << "[Config] Missing required field: " << e.what() << "\n";
         throw;

@@ -1,5 +1,6 @@
 // src/LLMMessageHandler.cpp
 #include "core/LLMMessageHandler.h"
+#include "core/RAGMemory.h"
 #include "event/Event.h"
 
 #include <chrono>
@@ -26,7 +27,8 @@ LLMMessageHandler::LLMMessageHandler(
     std::shared_ptr<common::UserOutput> userOutput,
     std::shared_ptr<SelfModelManager> selfModel,
     int updateAfterNResponses,
-    bool rebuildIntentCache)
+    bool rebuildIntentCache,
+    std::shared_ptr<core::RAGMemory> ragMemory)
     : openAI_(std::move(openAI))
     , logger_(std::move(logger))
     , userOutput_(std::move(userOutput))
@@ -37,7 +39,8 @@ LLMMessageHandler::LLMMessageHandler(
     , availableTools_(availableTools)
     , selfModel_(std::move(selfModel))
     , updateAfterNResponses_(updateAfterNResponses)
-    , workingMemory_(std::make_shared<WorkingMemory>(historyDir_, logger_)) {
+    , workingMemory_(std::make_shared<WorkingMemory>(historyDir_, logger_))
+    , ragMemory_(std::move(ragMemory)) {
     std::filesystem::create_directories(historyDir_);
     std::filesystem::create_directories("../cache");
 }
@@ -55,6 +58,25 @@ std::string LLMMessageHandler::handle(const event::Event& event) {
     if (userOutput_) {
         userOutput_->onMessageReceived(userText, chatId);
         userOutput_->onThinkingStart();
+    }
+
+    // --- Обработка команды /consolidate ---
+    if (userText == "/consolidate") {
+        if (ragMemory_) {
+            logger_->info("RAGMemory: Manual consolidation requested by chat " + std::to_string(chatId));
+            ragMemory_->consolidate_now();
+            std::string response = "Запущена консолидация памяти...";
+            if (userOutput_) {
+                userOutput_->onReplySent(response);
+            }
+            return response;
+        } else {
+            std::string response = "RAG-память не инициализирована.";
+            if (userOutput_) {
+                userOutput_->onReplySent(response);
+            }
+            return response;
+        }
     }
 
     // Ленивая загрузка рабочей памяти чата и обновление полей через единый метод
@@ -80,6 +102,27 @@ std::string LLMMessageHandler::handle(const event::Event& event) {
         logger_->debug("[LLM] Chat " + std::to_string(chatId) + " system prompt size: " +
                        std::to_string(sysPrompt.size()) + " chars, tokens: ~" +
                        std::to_string(sysPrompt.size() / 3));
+
+        // --- RAG: извлечение релевантного контекста из долговременной памяти ---
+        if (ragMemory_) {
+            core::RetrieveParams retrieveParams;
+            retrieveParams.chatId = chatId;
+            retrieveParams.topK = 4;
+
+            std::vector<core::MemoryBlock> relevantBlocks = ragMemory_->retrieve(userText, retrieveParams);
+            if (!relevantBlocks.empty()) {
+                std::string ragContext = "\n\n--- Контекст из долговременной памяти ---\n";
+                for (const auto& block : relevantBlocks) {
+                    ragContext += "[ID:" + std::to_string(block.id) + "] " + block.text + "\n";
+                }
+                ragContext += "--- Конец контекста ---\n";
+                sysPrompt += ragContext;
+                logger_->debug("[RAGMemory] Retrieved " + std::to_string(relevantBlocks.size()) +
+                               " relevant blocks for chat " + std::to_string(chatId));
+            }
+        }
+        // --- Конец RAG ---
+
         IOpenAIChat::Session session{sysPrompt, tempHistory};
         
         // Измеряем время выполнения запроса
@@ -231,6 +274,32 @@ std::string LLMMessageHandler::handle(const event::Event& event) {
             // --- Обновление полей диалога на основе ответа через единый метод ---
             workingMemory_->update_on_agent_response(chatId, finalAnswer, userText);
 
+            // --- RAG: сохранение опыта в долговременную память ---
+            if (ragMemory_) {
+                // Сохраняем сообщение пользователя
+                core::MemoryBlock userBlock;
+                userBlock.text = userText;
+                userBlock.chatId = chatId;
+                userBlock.tags = {"user_message", "current_topic"};
+                userBlock.importance = 0.7;
+                userBlock.timestamp = std::chrono::duration_cast<std::chrono::seconds>(
+                    std::chrono::system_clock::now().time_since_epoch()
+                ).count();
+                ragMemory_->store(userBlock);
+
+                // Сохраняем ответ агента
+                core::MemoryBlock agentBlock;
+                agentBlock.text = finalAnswer;
+                agentBlock.chatId = chatId;
+                agentBlock.tags = {"agent_response", "current_topic"};
+                agentBlock.importance = 0.8;
+                agentBlock.timestamp = userBlock.timestamp;
+                ragMemory_->store(agentBlock);
+
+                logger_->debug("[RAGMemory] Stored user and agent blocks for chat " + std::to_string(chatId));
+            }
+            // --- Конец RAG ---
+
             // Проверка триггера обновления само-модели
             if (selfModel_ && updateAfterNResponses_ > 0) {
                 responseCount_++;
@@ -266,6 +335,28 @@ std::string LLMMessageHandler::handle(const event::Event& event) {
         userOutput_->onThinkingError("Max tool iterations exceeded");
         userOutput_->onReplySent(errorMsg);
     }
+
+    // --- RAG: сохраняем даже в случае ошибки ---
+    if (ragMemory_) {
+        core::MemoryBlock userBlock;
+        userBlock.text = userText;
+        userBlock.chatId = chatId;
+        userBlock.tags = {"user_message", "error_path"};
+        userBlock.importance = 0.5;
+        userBlock.timestamp = std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::system_clock::now().time_since_epoch()
+        ).count();
+        ragMemory_->store(userBlock);
+
+        core::MemoryBlock agentBlock;
+        agentBlock.text = errorMsg;
+        agentBlock.chatId = chatId;
+        agentBlock.tags = {"agent_response", "error_path"};
+        agentBlock.importance = 0.4;
+        agentBlock.timestamp = userBlock.timestamp;
+        ragMemory_->store(agentBlock);
+    }
+    // --- Конец RAG ---
     // Сохраняем рабочую память даже при ошибке
     workingMemory_->set_turn_ownership_agent(chatId);
     logger_->debug("[WorkingMemory] chat " + std::to_string(chatId) +
