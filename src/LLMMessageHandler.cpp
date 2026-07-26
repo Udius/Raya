@@ -55,6 +55,8 @@ std::string LLMMessageHandler::handle(const event::Event& event) {
     const int64_t chatId = msg->chatId;
     const std::string userText = msg->text;
     logger_->info("LLM request from chat " + std::to_string(chatId) + ": " + userText);
+    logger_->info("[RAGMemory] handler ragMemory_ alive=" + std::to_string(ragMemory_.use_count() > 0));
+
     if (userOutput_) {
         userOutput_->onMessageReceived(userText, chatId);
         userOutput_->onThinkingStart();
@@ -173,7 +175,11 @@ std::string LLMMessageHandler::handle(const event::Event& event) {
             }
 
             // Добавляем сообщение ассистента с tool_calls в историю
-            tempHistory.push_back({IOpenAIChat::Role::Assistant, "Calling tools...", ""});
+            IOpenAIChat::Message assistantMsg;
+            assistantMsg.role = IOpenAIChat::Role::Assistant;
+            assistantMsg.content = "Calling tools...";
+            assistantMsg.tool_calls = response.tool_calls;
+            tempHistory.push_back(assistantMsg);
 
             for (const auto& toolCall : response.tool_calls) {
                 std::string toolResult;
@@ -274,8 +280,9 @@ std::string LLMMessageHandler::handle(const event::Event& event) {
             // --- Обновление полей диалога на основе ответа через единый метод ---
             workingMemory_->update_on_agent_response(chatId, finalAnswer, userText);
 
-            // --- RAG: сохранение опыта в долговременную память ---
+    // --- RAG: сохранение опыта в долговременную память ---
             if (ragMemory_) {
+                logger_->info("[RAGMemory] Saving blocks for chat " + std::to_string(chatId));
                 // Сохраняем сообщение пользователя
                 core::MemoryBlock userBlock;
                 userBlock.text = userText;
@@ -286,6 +293,7 @@ std::string LLMMessageHandler::handle(const event::Event& event) {
                     std::chrono::system_clock::now().time_since_epoch()
                 ).count();
                 ragMemory_->store(userBlock);
+                logger_->info("[RAGMemory] User block stored for chat " + std::to_string(chatId));
 
                 // Сохраняем ответ агента
                 core::MemoryBlock agentBlock;
@@ -295,8 +303,7 @@ std::string LLMMessageHandler::handle(const event::Event& event) {
                 agentBlock.importance = 0.8;
                 agentBlock.timestamp = userBlock.timestamp;
                 ragMemory_->store(agentBlock);
-
-                logger_->debug("[RAGMemory] Stored user and agent blocks for chat " + std::to_string(chatId));
+                logger_->info("[RAGMemory] Agent block stored for chat " + std::to_string(chatId));
             }
             // --- Конец RAG ---
 

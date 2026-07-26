@@ -1,34 +1,38 @@
 {
   "attentional_spotlight": {
-    "current_topic": "мой рассказ о себе по запросу пользователя",
+    "current_topic": "время и усталость",
     "referential_chain": []
   },
   "attributed_intent": {
-    "cognitive_load": 0.10333333164453506,
     "user_immediate_goal": ""
   },
-  "episodic_glimpse": "Сергей после недосыпа уезжает на озеро, настроение нормальное, хочет узнать меня поближе",
-  "mirror_degree": 0.4305276870727539,
+  "episodic_glimpse": "создатель, который выглядит уставшим",
+  "mirror_degree": 0.6166343092918396,
   "next_action_plan": {
-    "draft_emotional_color": "тепло",
-    "pending_communicative_act": "запрос_действия"
+    "draft_emotional_color": "сочувствие",
+    "pending_communicative_act": "продолжение"
   },
   "ongoing_commitments": {
     "pending": false,
     "pending_promises": []
   },
-  "proximal_time_delta": 0,
   "proximal_triggers": {
     "last_user_utterance_style": "neutral"
   },
   "repetition_guard": [
-    "цвет?",
-    "разозлилас?"
+    "ясност?",
+    "ошибо?"
   ],
   "response_urgency": 0.0,
-  "self_confidence_estimate": 0.699999988079071,
+  "self_confidence_estimate": 0.6899999976158142,
+  "time_delta_history": [
+    0.5166666507720947,
+    2.133333444595337,
+    1.4666666984558105,
+    1.7833333015441895
+  ],
   "tonal_homeostasis": {
-    "dialogue_temperature": 0.06019851192831993,
+    "dialogue_temperature": -0.02736000157892704,
     "sarcasm_risk_flag": false
   },
   "turn_ownership": "agent"

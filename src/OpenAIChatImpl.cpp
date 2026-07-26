@@ -91,6 +91,24 @@ OpenAIChatImpl::ChatResponse OpenAIChatImpl::chat(const Session& session, const 
         std::string sanitizedContent = msg.content;
         sanitizeUtf8(sanitizedContent);
         msgJson["content"] = sanitizedContent;
+
+        // Assistant с tool_calls — отправляем массив tool_calls
+        if (msg.role == Role::Assistant && !msg.tool_calls.empty()) {
+            json toolCallsArray = json::array();
+            for (const auto& tc : msg.tool_calls) {
+                json tcJson;
+                tcJson["id"] = tc.id;
+                tcJson["type"] = tc.type;
+                json func;
+                func["name"] = tc.function_name;
+                func["arguments"] = tc.arguments.is_string() ? tc.arguments.get<std::string>() : tc.arguments.dump();
+                tcJson["function"] = func;
+                toolCallsArray.push_back(tcJson);
+            }
+            msgJson["tool_calls"] = toolCallsArray;
+        }
+
+        // Tool сообщение — обязательно tool_call_id
         if (msg.role == Role::Tool && !msg.tool_call_id.empty()) {
             msgJson["tool_call_id"] = msg.tool_call_id;
         }
