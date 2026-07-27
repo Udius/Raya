@@ -52,6 +52,10 @@ struct RagConfig {
     double      similarity_threshold = 0.85;
     bool        use_llm_for_summary = true;
     std::string llm_summary_model = "meta-llama/llama-4-maverick";
+    
+    // Параметры чанкинга
+    int         chunk_size_tokens = 256;      // Размер чанка в токенах
+    double      chunk_overlap_ratio = 0.15;   // Перекрытие между чанками (15%)
 };
 
 struct Config {

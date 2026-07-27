@@ -6,10 +6,9 @@
 #include "core/SelfModelManager.h"
 #include "core/WorkingMemory.h"
 #include "core/RAGMemory.h"
+#include "core/ToolRegistry.h"
 
 #include <memory>
-#include <functional>
-#include <map>
 #include <unordered_map>
 #include <vector>
 #include <mutex>
@@ -17,16 +16,6 @@
 #include <chrono>
 
 namespace core {
-
-class ToolRegistry {
-public:
-    using ToolHandler = std::function<std::string(const nlohmann::json&)>;
-    void registerTool(const std::string& name, ToolHandler handler);
-    std::string execute(const std::string& name, const nlohmann::json& args) const;
-    bool hasTool(const std::string& name) const;
-private:
-    std::map<std::string, ToolHandler> handlers_;
-};
 
 class LLMMessageHandler : public IMessageHandler {
 public:
@@ -36,7 +25,6 @@ public:
         const std::string& systemPrompt,
         int maxHistoryTokens,
         std::shared_ptr<ToolRegistry> toolRegistry,
-        const std::vector<IOpenAIChat::Tool>& availableTools = {},
         std::shared_ptr<common::UserOutput> userOutput = nullptr,
         std::shared_ptr<SelfModelManager> selfModel = nullptr,
         int updateAfterNResponses = 5,
@@ -75,7 +63,6 @@ private:
     int maxHistoryTokens_;
     std::string historyDir_;
     std::shared_ptr<ToolRegistry> toolRegistry_;
-    std::vector<IOpenAIChat::Tool> availableTools_;
 
     // Рабочая память (вынесена в отдельный класс)
     std::shared_ptr<WorkingMemory> workingMemory_;

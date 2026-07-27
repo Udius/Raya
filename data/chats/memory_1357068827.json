@@ -1,15 +1,15 @@
 {
   "attentional_spotlight": {
-    "current_topic": "время и усталость",
+    "current_topic": "самоирония и плохая актёрская игра",
     "referential_chain": []
   },
   "attributed_intent": {
     "user_immediate_goal": ""
   },
-  "episodic_glimpse": "создатель, который выглядит уставшим",
-  "mirror_degree": 0.6166343092918396,
+  "episodic_glimpse": "пользователь признаётся, что из него плохой актёр, с лёгкой самоиронией",
+  "mirror_degree": 0.6027824282646179,
   "next_action_plan": {
-    "draft_emotional_color": "сочувствие",
+    "draft_emotional_color": "тепло",
     "pending_communicative_act": "продолжение"
   },
   "ongoing_commitments": {
@@ -17,23 +17,19 @@
     "pending_promises": []
   },
   "proximal_triggers": {
-    "last_user_utterance_style": "neutral"
+    "last_user_utterance_style": "emotional"
   },
-  "repetition_guard": [
-    "ясност?",
-    "ошибо?"
-  ],
   "response_urgency": 0.0,
-  "self_confidence_estimate": 0.6899999976158142,
+  "self_confidence_estimate": 0.6200000047683716,
   "time_delta_history": [
-    0.5166666507720947,
-    2.133333444595337,
-    1.4666666984558105,
-    1.7833333015441895
+    2.950000047683716,
+    1.8166667222976685,
+    2.183333396911621,
+    1.5,
+    1.0833333730697632
   ],
   "tonal_homeostasis": {
-    "dialogue_temperature": -0.02736000157892704,
-    "sarcasm_risk_flag": false
+    "dialogue_temperature": -0.042374398559331894
   },
   "turn_ownership": "agent"
 }

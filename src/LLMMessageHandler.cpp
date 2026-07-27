@@ -23,7 +23,6 @@ LLMMessageHandler::LLMMessageHandler(
     const std::string& systemPrompt,
     int maxHistoryTokens,
     std::shared_ptr<ToolRegistry> toolRegistry,
-    const std::vector<IOpenAIChat::Tool>& availableTools,
     std::shared_ptr<common::UserOutput> userOutput,
     std::shared_ptr<SelfModelManager> selfModel,
     int updateAfterNResponses,
@@ -36,7 +35,6 @@ LLMMessageHandler::LLMMessageHandler(
     , maxHistoryTokens_(maxHistoryTokens)
     , historyDir_("../data/chats")
     , toolRegistry_(std::move(toolRegistry))
-    , availableTools_(availableTools)
     , selfModel_(std::move(selfModel))
     , updateAfterNResponses_(updateAfterNResponses)
     , workingMemory_(std::make_shared<WorkingMemory>(historyDir_, logger_))
@@ -127,9 +125,12 @@ std::string LLMMessageHandler::handle(const event::Event& event) {
 
         IOpenAIChat::Session session{sysPrompt, tempHistory};
         
+        // Инструменты получаем из реестра — единый источник правды
+        auto llmTools = toolRegistry_->getLLMTools();
+
         // Измеряем время выполнения запроса
         auto start = std::chrono::steady_clock::now();
-        auto response = openAI_->chat(session, availableTools_);
+        auto response = openAI_->chat(session, llmTools);
         auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now() - start
         );
@@ -183,26 +184,36 @@ std::string LLMMessageHandler::handle(const event::Event& event) {
 
             for (const auto& toolCall : response.tool_calls) {
                 std::string toolResult;
-                try {
-                    if (!toolRegistry_->hasTool(toolCall.function_name)) {
-                        throw std::runtime_error("Unknown tool: " + toolCall.function_name);
+                std::string errorMessage;
+
+                // Специальная обработка update_state — обновляем WorkingMemory напрямую
+                if (toolCall.function_name == "update_state") {
+                    using json = nlohmann::json;
+                    try {
+                        json state = json::parse(toolCall.arguments.dump());
+                        workingMemory_->update_from_state(chatId, state);
+                        toolResult = "ok";
+                        logger_->debug("[StateUpdate] chat " + std::to_string(chatId) +
+                                       " state updated via tool");
+                    } catch (const std::exception& e) {
+                        errorMessage = std::string("Invalid state JSON: ") + e.what();
+                        toolResult = "Error: " + errorMessage;
                     }
-                    toolResult = toolRegistry_->execute(toolCall.function_name, toolCall.arguments);
-                    logger_->debug("Tool " + toolCall.function_name + " executed successfully");
-                    
-                    // Выводим информацию о вызове инструмента
-                    if (userOutput_) {
-                        userOutput_->onToolCall(toolCall.function_name, toolCall.arguments.dump());
-                        userOutput_->onToolResult(toolResult);
-                    }
-                } catch (const std::exception& e) {
-                    logger_->error("Tool execution error: " + std::string(e.what()));
-                    toolResult = "Error: " + std::string(e.what());
-                    if (userOutput_) {
-                        userOutput_->onToolCall(toolCall.function_name, toolCall.arguments.dump());
-                        userOutput_->onToolResult("Error: " + std::string(e.what()));
+                } else {
+                    toolResult = toolRegistry_->executeTool(toolCall.function_name, toolCall.arguments.dump(), errorMessage);
+
+                    if (errorMessage.empty()) {
+                        logger_->debug("Tool " + toolCall.function_name + " executed successfully");
+                    } else {
+                        logger_->error("Tool execution error: " + errorMessage);
                     }
                 }
+
+                if (userOutput_) {
+                    userOutput_->onToolCall(toolCall.function_name, toolCall.arguments.dump());
+                    userOutput_->onToolResult(toolResult);
+                }
+
                 // Добавляем результат в историю как сообщение с ролью Tool
                 tempHistory.push_back({IOpenAIChat::Role::Tool, toolResult, toolCall.id});
             }
@@ -221,52 +232,6 @@ std::string LLMMessageHandler::handle(const event::Event& event) {
             //    userOutput_->onSystemPrompt(response.content);
             //}
 
-            // Извлекаем блок <state>...</state> из ответа
-            std::string stateJson;
-            std::string cleanAnswer;
-            bool stateExtracted = WorkingMemory::extract_state_block(finalAnswer, stateJson, cleanAnswer);
-
-            if (stateExtracted) {
-                // Парсим JSON состояния
-                using json = nlohmann::json;
-                try {
-                    json state = json::parse(stateJson);
-                    workingMemory_->update_from_state(chatId, state);
-                    logger_->debug("[StateBlock] chat " + std::to_string(chatId) +
-                                   " state extracted OK, clean answer len=" +
-                                   std::to_string(cleanAnswer.size()) +
-                                   " (snippet: '" + cleanAnswer.substr(0, 1000) + "')");
-
-                    // Заменяем ответ на чистую версию (без блока)
-                    finalAnswer = cleanAnswer;
-                    // Fallback: если чистый ответ пустой — убираем блок <state> из оригинала
-                    if (finalAnswer.empty()) {
-                        finalAnswer = response.content;
-                        size_t stateEnd = finalAnswer.find("</state>");
-                        if (stateEnd != std::string::npos) {
-                            finalAnswer = finalAnswer.substr(stateEnd + 8);
-                            while (!finalAnswer.empty() && std::isspace(static_cast<unsigned char>(finalAnswer.front()))) {
-                                finalAnswer.erase(finalAnswer.begin());
-                            }
-                        }
-                        if (!finalAnswer.empty()) {
-                            logger_->debug("[StateBlock] chat " + std::to_string(chatId) +
-                                           " empty clean answer, fallback to original after state block");
-                        }
-                    }
-                } catch (const std::exception& e) {
-                    logger_->error("[StateBlock] JSON parse error for chat " +
-                                   std::to_string(chatId) + ": " + std::string(e.what()) +
-                                   " (raw: " + stateJson.substr(0, 1000) + ")");
-                    // Поля не меняем — остаются в прежнем состоянии
-                }
-            } else {
-                // Блок не найден — лог предупреждение, поля НЕ сбрасываем
-                logger_->warn("[StateBlock] No <state> block found for chat " +
-                              std::to_string(chatId) + ", response snippet: " +
-                              finalAnswer.substr(0, 1000));
-            }
-
             // Добавляем ответ ассистента в основную историю (для сохранения)
             history.push_back({IOpenAIChat::Role::Assistant, finalAnswer, ""});
             trimHistoryByTokens(history);
@@ -280,30 +245,23 @@ std::string LLMMessageHandler::handle(const event::Event& event) {
             // --- Обновление полей диалога на основе ответа через единый метод ---
             workingMemory_->update_on_agent_response(chatId, finalAnswer, userText);
 
-    // --- RAG: сохранение опыта в долговременную память ---
+            // --- RAG: сохранение опыта в долговременную память ---
             if (ragMemory_) {
-                logger_->info("[RAGMemory] Saving blocks for chat " + std::to_string(chatId));
-                // Сохраняем сообщение пользователя
-                core::MemoryBlock userBlock;
-                userBlock.text = userText;
-                userBlock.chatId = chatId;
-                userBlock.tags = {"user_message", "current_topic"};
-                userBlock.importance = 0.7;
-                userBlock.timestamp = std::chrono::duration_cast<std::chrono::seconds>(
+                logger_->info("[RAGMemory] Saving conversation block for chat " + std::to_string(chatId));
+                
+                // Объединяем вопрос и ответ в один блок с пометками
+                std::string combinedText = "[USER]: " + userText + "\n\n[AGENT]: " + finalAnswer;
+                
+                core::MemoryBlock block;
+                block.text = combinedText;
+                block.chatId = chatId;
+                block.tags = {"conversation", "current_topic"};
+                block.importance = 0.8;
+                block.timestamp = std::chrono::duration_cast<std::chrono::seconds>(
                     std::chrono::system_clock::now().time_since_epoch()
                 ).count();
-                ragMemory_->store(userBlock);
-                logger_->info("[RAGMemory] User block stored for chat " + std::to_string(chatId));
-
-                // Сохраняем ответ агента
-                core::MemoryBlock agentBlock;
-                agentBlock.text = finalAnswer;
-                agentBlock.chatId = chatId;
-                agentBlock.tags = {"agent_response", "current_topic"};
-                agentBlock.importance = 0.8;
-                agentBlock.timestamp = userBlock.timestamp;
-                ragMemory_->store(agentBlock);
-                logger_->info("[RAGMemory] Agent block stored for chat " + std::to_string(chatId));
+                ragMemory_->store(block);
+                logger_->info("[RAGMemory] Conversation block stored for chat " + std::to_string(chatId));
             }
             // --- Конец RAG ---
 
@@ -345,23 +303,18 @@ std::string LLMMessageHandler::handle(const event::Event& event) {
 
     // --- RAG: сохраняем даже в случае ошибки ---
     if (ragMemory_) {
-        core::MemoryBlock userBlock;
-        userBlock.text = userText;
-        userBlock.chatId = chatId;
-        userBlock.tags = {"user_message", "error_path"};
-        userBlock.importance = 0.5;
-        userBlock.timestamp = std::chrono::duration_cast<std::chrono::seconds>(
+        std::string combinedText = "[USER]: " + userText + "\n\n[AGENT]: " + errorMsg;
+        
+        core::MemoryBlock block;
+        block.text = combinedText;
+        block.chatId = chatId;
+        block.tags = {"conversation", "error_path"};
+        block.importance = 0.5;
+        block.timestamp = std::chrono::duration_cast<std::chrono::seconds>(
             std::chrono::system_clock::now().time_since_epoch()
         ).count();
-        ragMemory_->store(userBlock);
-
-        core::MemoryBlock agentBlock;
-        agentBlock.text = errorMsg;
-        agentBlock.chatId = chatId;
-        agentBlock.tags = {"agent_response", "error_path"};
-        agentBlock.importance = 0.4;
-        agentBlock.timestamp = userBlock.timestamp;
-        ragMemory_->store(agentBlock);
+        ragMemory_->store(block);
+        logger_->info("[RAGMemory] Error path block stored for chat " + std::to_string(chatId));
     }
     // --- Конец RAG ---
     // Сохраняем рабочую память даже при ошибке

@@ -1,22 +1,56 @@
-#include "core/LLMMessageHandler.h"
-#include <stdexcept>
+#include "core/ToolRegistry.h"
+#include "IOpenAIChat.h"
+#include <nlohmann/json.hpp>
 
 namespace core {
 
-void ToolRegistry::registerTool(const std::string& name, ToolHandler handler) {
-    handlers_[name] = std::move(handler);
-}
-
-std::string ToolRegistry::execute(const std::string& name, const nlohmann::json& args) const {
-    auto it = handlers_.find(name);
-    if (it == handlers_.end()) {
-        throw std::runtime_error("Tool not found: " + name);
-    }
-    return it->second(args);
+void ToolRegistry::registerTool(ToolDefinition def) {
+    tools_[def.name] = std::move(def);
 }
 
 bool ToolRegistry::hasTool(const std::string& name) const {
-    return handlers_.find(name) != handlers_.end();
+    return tools_.find(name) != tools_.end();
+}
+
+std::string ToolRegistry::executeTool(const std::string& name,
+                                       const std::string& argsJson,
+                                       std::string& errorMessage) const {
+    auto it = tools_.find(name);
+    if (it == tools_.end()) {
+        errorMessage = "Unknown tool: " + name;
+        return "";
+    }
+    try {
+        nlohmann::json args = nlohmann::json::parse(argsJson);
+        return it->second.handler(args.dump());
+    } catch (const nlohmann::json::exception& e) {
+        errorMessage = "Invalid JSON arguments for tool " + name + ": " + e.what();
+        return "";
+    } catch (const std::exception& e) {
+        errorMessage = e.what();
+        return "";
+    } catch (...) {
+        errorMessage = "Unknown error in tool " + name;
+        return "";
+    }
+}
+
+std::vector<IOpenAIChat::Tool> ToolRegistry::getLLMTools() const {
+    std::vector<IOpenAIChat::Tool> result;
+    result.reserve(tools_.size());
+    for (const auto& [name, def] : tools_) {
+        IOpenAIChat::Tool tool;
+        tool.type = "function";
+        tool.function.name = def.name;
+        tool.function.description = def.description;
+        if (!def.parametersJson.empty()) {
+            tool.function.parameters = nlohmann::json::parse(def.parametersJson);
+        } else {
+            tool.function.parameters = nlohmann::json::object();
+        }
+        result.push_back(std::move(tool));
+    }
+    return result;
 }
 
 } // namespace core

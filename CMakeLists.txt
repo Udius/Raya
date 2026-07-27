@@ -83,6 +83,7 @@ add_library(core
     src/WorkingMemory.cpp
     src/OpenAIChatImpl.cpp
     src/ToolRegistry.cpp
+    src/BuiltInTools.cpp
     src/UserOutput.cpp
     src/SelfModelManager.cpp
     src/EmbeddingClient.cpp

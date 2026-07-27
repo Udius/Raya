@@ -119,7 +119,7 @@ void WorkingMemory::save_memory_internal(int64_t chatId, const State& mem) const
     };
     j["tonal_homeostasis"] = {
         {"dialogue_temperature", mem.tonal_homeostasis.dialogue_temperature},
-        {"sarcasm_risk_flag", mem.tonal_homeostasis.sarcasm_risk_flag}
+        //{"sarcasm_risk_flag", mem.tonal_homeostasis.sarcasm_risk_flag}
     };
 
     std::vector<std::string> cleanPromises;
@@ -138,11 +138,13 @@ void WorkingMemory::save_memory_internal(int64_t chatId, const State& mem) const
     j["response_urgency"] = mem.response_urgency;
     j["self_confidence_estimate"] = mem.self_confidence_estimate;
 
+    /*
     std::vector<std::string> cleanRepGuard;
     for (const auto& w : mem.repetition_guard) {
         cleanRepGuard.push_back(sanitize(w));
     }
     j["repetition_guard"] = cleanRepGuard;
+    */
     j["time_delta_history"] = mem.time_delta_history;
     j["mirror_degree"] = mem.mirror_degree;
 
@@ -201,8 +203,8 @@ void WorkingMemory::load_memory_internal(int64_t chatId, State& mem) const {
         if (j.contains("tonal_homeostasis")) {
             mem.tonal_homeostasis.dialogue_temperature =
                 j["tonal_homeostasis"].value("dialogue_temperature", 0.0f);
-            mem.tonal_homeostasis.sarcasm_risk_flag =
-                j["tonal_homeostasis"].value("sarcasm_risk_flag", false);
+            //mem.tonal_homeostasis.sarcasm_risk_flag =
+            //    j["tonal_homeostasis"].value("sarcasm_risk_flag", false);
         }
         if (j.contains("ongoing_commitments")) {
             mem.ongoing_commitments.pending_promises =
@@ -218,7 +220,7 @@ void WorkingMemory::load_memory_internal(int64_t chatId, State& mem) const {
         mem.turn_ownership = j.value("turn_ownership", "user");
         mem.response_urgency = j.value("response_urgency", 0.0f);
         mem.self_confidence_estimate = j.value("self_confidence_estimate", 0.0f);
-        mem.repetition_guard = j.value("repetition_guard", std::vector<std::string>{});
+        //mem.repetition_guard = j.value("repetition_guard", std::vector<std::string>{});
         mem.time_delta_history = j.value("time_delta_history", std::vector<float>{});
         mem.mirror_degree = j.value("mirror_degree", 0.0f);
 
@@ -228,7 +230,7 @@ void WorkingMemory::load_memory_internal(int64_t chatId, State& mem) const {
     }
 }
 
-// ======================== Обновление из JSON (из <state> блока LLM) ========================
+// ======================== Обновление из JSON ========================
 
 void WorkingMemory::update_from_state(int64_t chatId, const nlohmann::json& state) {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -316,28 +318,37 @@ void WorkingMemory::sanitize_utf8(std::string& str) const {
     sanitize_utf8_standalone(str);
 }
 
-// ======================== Статический метод: извлечение <state> блока ========================
+// ======================== Устаревший метод: извлечение <state> блока ========================
+// Больше не используется — состояние обновляется через инструмент update_state.
+// Оставлен на случай отладки или отката.
 
 bool WorkingMemory::extract_state_block(const std::string& response,
                                         std::string& state_json,
                                         std::string& clean_answer) {
     size_t start = response.find("<state>");
+    int tagLen = 7; // длина "<state>"
+
+    // Fallback: если LLM потеряла "<" в начале, ищем "state>"
     if (start == std::string::npos) {
-        clean_answer = response;
-        return false;
+        start = response.find("state>");
+        tagLen = 6; // длина "state>"
+        if (start == std::string::npos) {
+            clean_answer = response;
+            return false;
+        }
     }
 
     size_t end = response.find("</state>", start);
     size_t dash = response.find("---", start);
 
     if (end != std::string::npos && (dash == std::string::npos || end < dash)) {
-        state_json = response.substr(start + 7, end - (start + 7));
+        state_json = response.substr(start + tagLen, end - (start + tagLen));
         clean_answer = response.substr(0, start) + response.substr(end + 8);
-    } else if (dash != std::string::npos && dash > start + 7) {
-        state_json = response.substr(start + 7, dash - (start + 7));
+    } else if (dash != std::string::npos && dash > start + tagLen) {
+        state_json = response.substr(start + tagLen, dash - (start + tagLen));
         clean_answer = response.substr(0, start) + response.substr(dash + 3);
     } else {
-        state_json = response.substr(start + 7);
+        state_json = response.substr(start + tagLen);
         clean_answer = response.substr(0, start);
     }
 
@@ -401,12 +412,12 @@ void WorkingMemory::update_on_user_message(int64_t chatId,
     mem.attributed_intent.user_immediate_goal = resolvedIntent;
 
     // 5. Сарказм
-    mem.tonal_homeostasis.sarcasm_risk_flag = detect_sarcasm(userText);
+    //mem.tonal_homeostasis.sarcasm_risk_flag = detect_sarcasm(userText);
 
     if (logger_) {
         logger_->debug("[WorkingMemory] chat " + std::to_string(chatId) +
                        " intent=" + resolvedIntent +
-                       " sarcasm=" + std::to_string(mem.tonal_homeostasis.sarcasm_risk_flag) +
+                       //" sarcasm=" + std::to_string(mem.tonal_homeostasis.sarcasm_risk_flag) +
                        " style=" + mem.proximal_triggers.last_user_utterance_style);
     }
 }
@@ -430,7 +441,7 @@ void WorkingMemory::update_on_agent_response(int64_t chatId,
     mem.mirror_degree = estimate_mirror_degree(userText, responseText);
 
     // 5. Защита от повторов
-    mem.repetition_guard = extract_significant_words(responseText);
+    //mem.repetition_guard = extract_significant_words(responseText);
 
     // 6. Обязательства
     update_commitments_on_reply(mem.ongoing_commitments.pending_promises,
@@ -443,7 +454,7 @@ void WorkingMemory::update_on_agent_response(int64_t chatId,
                        " temp=" + std::to_string(mem.tonal_homeostasis.dialogue_temperature) +
                        " act=" + mem.next_action_plan.pending_communicative_act +
                        " mirror=" + std::to_string(mem.mirror_degree) +
-                       " repGuard=" + std::to_string(mem.repetition_guard.size()) +
+                       //" repGuard=" + std::to_string(mem.repetition_guard.size()) +
                        " promises=" + std::to_string(mem.ongoing_commitments.pending_promises.size()) +
                        " pending=" + std::to_string(mem.ongoing_commitments.pending));
     }
@@ -1162,9 +1173,11 @@ std::string WorkingMemory::compile_memory_instructions(const State& mem) const {
             instructions += "Настроение диалога позитивное, можно позволить себе лёгкость и юмор.\n";
         }
 
+        /*
         if (mem.tonal_homeostasis.sarcasm_risk_flag) {
-            instructions += "В последней реплике пользователя была ирония. Если считаешь уместным, то также можешь ответить лёгкой иронией.\n";
+            instructions += "В последней реплике пользователя был сарказм. Если считаешь уместным, то также можешь ответить лёгким сарказмом.\n";
         }
+        */
 
         if (!mem.ongoing_commitments.pending_promises.empty()) {
             instructions += "У тебя остались невыполненные обещание(я): ";
@@ -1205,6 +1218,7 @@ std::string WorkingMemory::compile_memory_instructions(const State& mem) const {
             instructions += "Представь, что пользователь сейчас выглядит так: " + mem.episodic_glimpse + ". Это поможет тебе проявить эмпатию.\n";
         }
 
+        /*
         if (!mem.repetition_guard.empty()) {
             instructions += "Избегай повторения этих слов в своём ответе: ";
             for (size_t i = 0; i < mem.repetition_guard.size(); ++i) {
@@ -1213,6 +1227,7 @@ std::string WorkingMemory::compile_memory_instructions(const State& mem) const {
             }
             instructions += ".\n";
         }
+        */
 
         // --- Анализ временных дельт (история пауз) ---
         if (!mem.time_delta_history.empty()) {
@@ -1374,13 +1389,6 @@ std::string WorkingMemory::compile_memory_to_instructions(
                           " chars): " + memoryInstructions);
         }
     }
-
-    result += "\n\n=== ОБЯЗАТЕЛЬНО ===\n"
-              "Перед ответом напиши блок <state> с JSON  и ОБЯЗАТЕЛЬНО закрой его </state>, вот шаблон: "
-              "<state>{\"current_topic\":\"краткая тема\",\"episodic_glimpse\":\"образ пользователя\","
-              "\"pending_promises\":[],\"pending\":false,"
-              "\"draft_emotional_color\":\"одно из: тепло/ирония/сочувствие/нейтрально/поддержка/юмор\"}</state>\n"
-              "После </state> напиши --- и затем свой ответ. Этот блок не виден пользователю.";
 
     if (logger) {
         logger->debug("Full system prompt (" + std::to_string(result.size()) + " chars)");

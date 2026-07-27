@@ -16,10 +16,13 @@
 #include <stdexcept>
 #include <sstream>
 #include <unordered_set>
+#include <string>
 
 namespace fs = std::filesystem;
 
 namespace core {
+
+std::string keep_last_n_utf8(const std::string& str, size_t n);
 
 // ======================== MemoryBlock: сериализация ========================
 
@@ -152,8 +155,13 @@ std::vector<std::string> RAGMemory::chunk_text(const std::string& text) {
                 current += ' ';
             }
 
-            // Пропускаем пустые предложения
-            if (!current.empty()) {
+            // Пропускаем пустые предложения и одинокие знаки препинания
+            std::string trimmed = current;
+            while (!trimmed.empty() && std::isspace(static_cast<unsigned char>(trimmed.back()))) {
+                trimmed.pop_back();
+            }
+            
+            if (!trimmed.empty() && trimmed.size() > 1) {
                 sentences.push_back(current);
                 current.clear();
             }
@@ -162,53 +170,80 @@ std::vector<std::string> RAGMemory::chunk_text(const std::string& text) {
 
     // Добавляем остаток если есть
     if (!current.empty()) {
-        sentences.push_back(current);
+        std::string trimmed = current;
+        while (!trimmed.empty() && std::isspace(static_cast<unsigned char>(trimmed.back()))) {
+            trimmed.pop_back();
+        }
+        if (!trimmed.empty()) {
+            sentences.push_back(current);
+        }
     }
 
     if (sentences.empty()) return {};
 
-    // Подсчитываем среднюю длину предложений в словах
-    int totalWords = 0;
-    for (const auto& s : sentences) {
-        int words = 0;
-        bool inWord = false;
-        for (char c : s) {
-            if (std::isspace(static_cast<unsigned char>(c))) {
-                if (inWord) {
-                    ++words;
-                    inWord = false;
-                }
-            } else {
-                inWord = true;
-            }
-        }
-        if (inWord) ++words;
-        totalWords += words;
-    }
+    // Подсчёт токенов (эвристика: 1 токен ≈ 3.5 символа для русского текста)
+    auto count_tokens = [](const std::string& s) -> int {
+        return static_cast<int>(s.size() / 3.5) + 1;
+    };
 
-    double avgWords = static_cast<double>(totalWords) / sentences.size();
+    int target_tokens = ragConfig_.chunk_size_tokens;       // 256
+    int overlap_tokens = static_cast<int>(target_tokens * ragConfig_.chunk_overlap_ratio); // 15%
 
-    // Если среднее > 10 слов — сохраняем предложения как есть
-    if (avgWords > 10.0) {
-        return sentences;
-    }
-
-    // Иначе объединяем в слайды по 2-3 предложения с перекрытием 1
+    // Группируем предложения в чанки по размеру токенов с overlap
     std::vector<std::string> chunks;
-    size_t i = 0;
+    std::string current_chunk;
+    int current_tokens = 0;
+    int overlap_buffer_tokens = 0; // сколько токенов overlap осталось "в буфере"
 
-    while (i < sentences.size()) {
-        std::string chunk = sentences[i];
-        size_t end = std::min(i + 3, sentences.size());
+    for (const auto& sentence : sentences) {
+        int sent_tokens = count_tokens(sentence);
 
-        for (size_t j = i + 1; j < end; ++j) {
-            chunk += sentences[j];
+        // Если это overlap-предложение (остаток от предыдущего чанка)
+        if (overlap_buffer_tokens > 0) {
+            current_chunk += sentence;
+            current_tokens += sent_tokens;
+            overlap_buffer_tokens -= sent_tokens;
+
+            // Если overlap исчерпан, начинаем новый чанк
+            if (overlap_buffer_tokens <= 0) {
+                chunks.push_back(current_chunk);
+                current_chunk = "";
+                current_tokens = 0;
+            }
+            continue;
         }
 
-        chunks.push_back(chunk);
+        // Если предложение больше целевого размера — оставляем как есть
+        if (sent_tokens > target_tokens && current_chunk.empty()) {
+            chunks.push_back(sentence);
+            continue;
+        }
 
-        // Перемещаемся на 2 вперёд (оставляем перекрытие)
-        i += 2;
+        // Если добавление предложения превысит лимит — сохраняем текущий чанк
+        if (current_tokens + sent_tokens > target_tokens && !current_chunk.empty()) {
+            chunks.push_back(current_chunk);
+
+            // Вычисляем overlap: берём последние N символов, которые ≈ overlap_tokens токенов
+            int overlap_chars = static_cast<int>(overlap_tokens * 3.5);
+            if (current_chunk.size() > static_cast<size_t>(overlap_chars)) {
+                // Берём последние overlap_chars символов
+                //current_chunk = current_chunk.substr(current_chunk.size() - overlap_chars);
+                current_chunk = keep_last_n_utf8(current_chunk, overlap_chars);
+                current_tokens = count_tokens(current_chunk);
+            } else {
+                // Если чанк короткий, берём всё
+                current_tokens = count_tokens(current_chunk);
+            }
+            overlap_buffer_tokens = 0;
+        } else {
+            current_chunk += sentence;
+            current_tokens += sent_tokens;
+        }
+    }
+
+    // Добавляем последний чанк если есть
+    if (!current_chunk.empty()) {
+        chunks.push_back(current_chunk);
     }
 
     return chunks;
@@ -1362,6 +1397,27 @@ void RAGMemory::clear() {
     if (logger_) {
         logger_->info("RAGMemory: All blocks cleared, files removed");
     }
+}
+
+std::string keep_last_n_utf8(const std::string& str, size_t n) {
+    if (n == 0 || str.empty()) return {};
+    size_t bytes = str.size();
+    size_t found = 0;
+    for (size_t i = bytes; i > 0; ) {
+        --i;
+        unsigned char c = static_cast<unsigned char>(str[i]);
+        // Если байт НЕ является continuation‑байтом (т.е. (c & 0xC0) != 0x80),
+        // то это начало UTF‑8 символа.
+        if ((c & 0xC0) != 0x80) {
+            ++found;
+            if (found == n) {
+                // Нашли начало n‑го символа с конца – обрезаем с этой позиции
+                return str.substr(i);
+            }
+        }
+    }
+    // Символов меньше n – возвращаем всю строку
+    return str;
 }
 
 } // namespace core

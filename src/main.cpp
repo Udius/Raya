@@ -6,6 +6,7 @@
 #include "core/EchoMessageHandler.h"
 #include "core/LLMMessageHandler.h"
 #include "core/RAGMemory.h"
+#include "core/BuiltInTools.h"
 #include "TelegramClient.h"
 #include "OpenAIChatImpl.h"
 #include "common/UserOutput.h"
@@ -271,34 +272,9 @@ int main() {
             logger->warn("Created default system prompt in " + promptPath.string());
         }
 
-        // Регистрируем инструменты
+        // Регистрируем встроенные инструменты
         auto toolRegistry = std::make_shared<core::ToolRegistry>();
-
-        // Инструмент get_current_time
-        toolRegistry->registerTool("get_current_time", [logger](const nlohmann::json& args) -> std::string {
-            auto now = std::chrono::system_clock::now();
-            std::time_t t = std::chrono::system_clock::to_time_t(now);
-            std::tm tm = *std::localtime(&t);
-            std::ostringstream oss;
-            oss << std::put_time(&tm, "%Y-%m-%d %H:%M:%S");
-            std::string result = oss.str();
-            logger->debug("get_current_time returned: " + result);
-            return result;
-        });
-
-        // Определяем список доступных инструментов для LLM
-        std::vector<IOpenAIChat::Tool> availableTools;
-        {
-            IOpenAIChat::Tool tool;
-            tool.type = "function";
-            tool.function.name = "get_current_time";
-            tool.function.description = "Get the current date and time in format YYYY-MM-DD HH:MM:SS";
-            tool.function.parameters = nlohmann::json::object();
-            tool.function.parameters["type"] = "object";
-            tool.function.parameters["properties"] = nlohmann::json::object();
-            tool.function.parameters["required"] = nlohmann::json::array();
-            availableTools.push_back(tool);
-        }
+        core::builtins::registerBuiltins(*toolRegistry);
 
         std::shared_ptr<EmbeddingClient> embeddingClient;
         if (!cfg.additional_llm.embedding_endpoint.empty() && !cfg.additional_llm.embedding_api_key.empty()) {
@@ -336,7 +312,7 @@ int main() {
         // Создание обработчика с инструментами
         auto handler = std::make_shared<core::LLMMessageHandler>(
             openAI, logger, systemPrompt, cfg.llm.max_history_tokens,
-            toolRegistry, availableTools, userOutput, selfModel,
+            toolRegistry, userOutput, selfModel,
             cfg.self_model.update_after_n_responses,
             cfg.features.rebuild_intent_cache,
             ragMemory
