@@ -121,6 +121,7 @@ void AgentMainLoop::handleEvent(const event::Event& ev) {
 
     std::string reply = handler_->handle(ev);
     if (reply.empty()) {
+        userOutput_->printGrey("Empty reply. Raya didn't say anything", userOutput_->fromString("deep"));
         return;
     }
 
@@ -132,7 +133,7 @@ void AgentMainLoop::handleEvent(const event::Event& ev) {
 
     // Асинхронная отправка с повторными попытками
     static constexpr int MAX_SEND_ATTEMPTS = 5;
-    static constexpr int SEND_TIMEOUT_SEC = 10;
+    static constexpr int SEND_TIMEOUT_SEC = 15;
     bool sent = false;
 
     for (int attempt = 1; attempt <= MAX_SEND_ATTEMPTS; ++attempt) {
@@ -169,12 +170,11 @@ void AgentMainLoop::handleEvent(const event::Event& ev) {
 bool AgentMainLoop::isChatAllowed(int64_t chatId) const {
     if (accessMode_ == "papik_only") {
         return chatId == papikChatId_;
+    } else if (accessMode_ == "pinned_only") {
+        return chatId == papikChatId_ || client_->isChatPinned(chatId);
+    } else {
+        return true;
     }
-    if (accessMode_ == "pinned_only") {
-        return client_->isChatPinned(chatId);
-    }
-    // "all" или неизвестный режим
-    return true;
 }
 
 } // namespace core

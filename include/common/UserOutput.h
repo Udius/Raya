@@ -38,6 +38,9 @@ public:
                             const std::vector<std::string>& interests,
                             const std::vector<std::string>& goals);
 
+    // Базовый вывод
+    void printGrey(const std::string& text, OutputLevel level);
+
 private:
     OutputLevel level_;
     bool useColors_;

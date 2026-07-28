@@ -1,15 +1,15 @@
 {
   "attentional_spotlight": {
-    "current_topic": "самоирония и плохая актёрская игра",
+    "current_topic": "проверка системы",
     "referential_chain": []
   },
   "attributed_intent": {
     "user_immediate_goal": ""
   },
-  "episodic_glimpse": "пользователь признаётся, что из него плохой актёр, с лёгкой самоиронией",
-  "mirror_degree": 0.6027824282646179,
+  "episodic_glimpse": "пользователь проверяет новые функции системы",
+  "mirror_degree": 0.3320055305957794,
   "next_action_plan": {
-    "draft_emotional_color": "тепло",
+    "draft_emotional_color": "юмор",
     "pending_communicative_act": "продолжение"
   },
   "ongoing_commitments": {
@@ -17,19 +17,19 @@
     "pending_promises": []
   },
   "proximal_triggers": {
-    "last_user_utterance_style": "emotional"
+    "last_user_utterance_style": "question"
   },
   "response_urgency": 0.0,
   "self_confidence_estimate": 0.6200000047683716,
   "time_delta_history": [
-    2.950000047683716,
-    1.8166667222976685,
-    2.183333396911621,
-    1.5,
-    1.0833333730697632
+    -123969944.0,
+    1.3166667222976685,
+    -123969904.0,
+    -123969864.0,
+    -123969800.0
   ],
   "tonal_homeostasis": {
-    "dialogue_temperature": -0.042374398559331894
+    "dialogue_temperature": 0.01763404719531536
   },
   "turn_ownership": "agent"
 }

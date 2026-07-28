@@ -14,6 +14,7 @@
 #include <mutex>
 #include <cstdint>
 #include <chrono>
+#include <optional>
 
 namespace core {
 
@@ -37,6 +38,12 @@ public:
     std::shared_ptr<WorkingMemory> getWorkingMemory() const { return workingMemory_; }
 
 private:
+    // Вспомогательная структура для возврата из extractMessageData
+    struct ExtractedMessage {
+        int64_t chatId;
+        std::string userText;
+    };
+
     // Подсчёт токенов и обрезка истории
     int countTokens(const std::string& text) const;
     void trimHistoryByTokens(std::vector<IOpenAIChat::Message>& history) const;
@@ -46,6 +53,22 @@ private:
     void saveHistoryForUser(int64_t chatId, const std::vector<IOpenAIChat::Message>& history) const;
     void loadHistoryForUser(int64_t chatId);
     std::string historyFilePathForUser(int64_t chatId) const;
+    void ensureWorkingMemoryLoaded(int64_t chatId);
+
+    // Разбиение handle
+    std::optional<ExtractedMessage> extractMessageData(const event::Event& event);
+    std::string handleConsolidationCommand(int64_t chatId);
+    void prepareUserMessage(int64_t chatId, const std::string& userText,
+                            std::vector<IOpenAIChat::Message>& history);
+    std::string buildSystemPrompt(int64_t chatId, const std::string& userText);
+    void executeToolCalls(int64_t chatId,
+                          const std::vector<IOpenAIChat::ToolCall>& toolCalls,
+                          std::vector<IOpenAIChat::Message>& history);
+    std::string processFinalAnswer(int64_t chatId,
+                                   const std::string& userText,
+                                   const std::string& answer,
+                                   std::vector<IOpenAIChat::Message>& fullHistory);
+    std::string handleMaxIterationsExceeded(int64_t chatId, const std::string& userText);
 
     // Определение стиля последнего высказывания пользователя — делегируется WorkingMemory
     // (оставляю на случай использования вне контекста рабочей памяти)
@@ -63,6 +86,7 @@ private:
     int maxHistoryTokens_;
     std::string historyDir_;
     std::shared_ptr<ToolRegistry> toolRegistry_;
+    std::unordered_set<int64_t> loadedChats_;
 
     // Рабочая память (вынесена в отдельный класс)
     std::shared_ptr<WorkingMemory> workingMemory_;

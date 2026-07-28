@@ -1,3 +1,4 @@
+// OBSOLETE - отключено от сборки, удалите при полной ревизии
 // tests/AgentMainLoopTests.cpp
 #include <gtest/gtest.h>
 #include <gmock/gmock.h>

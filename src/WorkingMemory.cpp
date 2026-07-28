@@ -1215,7 +1215,7 @@ std::string WorkingMemory::compile_memory_instructions(const State& mem) const {
         }
 
         if (!mem.episodic_glimpse.empty()) {
-            instructions += "Представь, что пользователь сейчас выглядит так: " + mem.episodic_glimpse + ". Это поможет тебе проявить эмпатию.\n";
+            instructions += "Представь, что пользователь сейчас выглядит так: " + mem.episodic_glimpse + "\n";
         }
 
         /*
@@ -1250,7 +1250,7 @@ std::string WorkingMemory::compile_memory_instructions(const State& mem) const {
             bool is_scattered = false;
             if (mean > 0.0f) {
                 float scatter_ratio = (maxVal - minVal) / mean;
-                if (scatter_ratio > 0.8f) {
+                if (scatter_ratio > 2.0f) {
                     is_scattered = true;
                 }
             }
@@ -1269,13 +1269,13 @@ std::string WorkingMemory::compile_memory_instructions(const State& mem) const {
             // Последняя пауза
             float last_delta = history[count - 1];
 
-            // --- Тренд растущий (+50%) ---
-            if (trend > 1.5f && !is_scattered) {
+            // --- Тренд растущий ---
+            if (trend > 3.0f && !is_scattered) {
                 instructions += "Время ответа собеседника сильно растёт\n";
             }
 
-            // --- Тренд убывающий (-50%) ---
-            if (trend < 0.5f && !is_scattered) {
+            // --- Тренд убывающий ---
+            if (trend < 0.20f && !is_scattered) {
                 instructions += "Время ответа собеседника сильно снижается\n";
             }
 

@@ -38,6 +38,7 @@ public:
     AFuture<MessageResult> sendMessage(int64_t chatId, const std::string& text) override;
     AFuture<void> editMessage(int64_t chatId, int64_t messageId, const std::string& newText) override;
     AFuture<void> deleteMessage(int64_t chatId, int64_t messageId) override;
+    AFuture<void> markMessagesRead(int64_t chatId, int64_t firstMessageId) override;
 
     AFuture<std::vector<ChatInfo>> getChats() override;
 
@@ -58,6 +59,7 @@ private:
     std::future<void> connectCompleteFuture_;
     std::atomic<bool> isNetworkConnected_{false};
     std::atomic<bool> authReady_{false};
+    std::atomic<bool> promiseSet_{false};
     int64_t my_id_ = 0;
     
     std::shared_ptr<common::ILogger> logger_;

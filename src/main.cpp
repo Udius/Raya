@@ -7,6 +7,7 @@
 #include "core/LLMMessageHandler.h"
 #include "core/RAGMemory.h"
 #include "core/BuiltInTools.h"
+#include "core/AuthFlow.h"
 #include "TelegramClient.h"
 #include "OpenAIChatImpl.h"
 #include "common/UserOutput.h"
@@ -27,7 +28,6 @@
 
 std::atomic<bool> shutdownRequested{false};
 std::atomic<bool> signalShutdown{false};
-std::atomic<bool> connected{false};
 
 void signalHandler(int) {
     const char* msg = "*** SIGNAL HANDLER CALLED ***\n";
@@ -40,117 +40,14 @@ void signalHandler(int) {
     close(STDIN_FILENO);
 }
 
-// Функция для выполнения в отдельном потоке – попытка подключения
-void runConnect(std::shared_ptr<telegram::ITelegramClient> client,
-                const telegram::TdConfig& tdConfig,
-                std::shared_ptr<common::ILogger> logger) {
-    while (!shutdownRequested.load()) {
-        try {
-            logger->info("Connecting to Telegram...");
-            auto future = client->connect(tdConfig);
-            auto status = future.wait_for(std::chrono::seconds(10));
-            if (status == std::future_status::timeout) {
-                logger->warn("Не удалось создать соединение с серверами телеграмм, проверьте соединение с интернетом");
-                std::this_thread::sleep_for(std::chrono::seconds(5));
-                continue;
-            }
-            if (status == std::future_status::ready) {
-                future.get();
-            }
-
-            // Проверяем реальное подключение к серверам Telegram
-            logger->info("Verifying connection to Telegram servers...");
-            auto pingFuture = client->ping();
-            auto pingStatus = pingFuture.wait_for(std::chrono::seconds(5));
-            if (pingStatus == std::future_status::ready && pingFuture.get()) {
-                logger->info("Connected successfully.");
-                connected = true;
-                break;
-            } else {
-                logger->warn("Не удалось создать соединение с серверами телеграмм, проверьте соединение с интернетом");
-                std::this_thread::sleep_for(std::chrono::seconds(5));
-                continue;
-            }
-        } catch (const std::exception& e) {
-            logger->warn("Не удалось создать соединение с серверами телеграмм, проверьте соединение с интернетом");
-            std::this_thread::sleep_for(std::chrono::seconds(5));
-        }
-    }
-}
-
-// Поток авторизации
-void runAuthorization(std::shared_ptr<telegram::ITelegramClient> client,
-                      std::shared_ptr<common::ILogger> logger,
-                      std::atomic<bool>& shutdownRequested) {
-    try {
-        while (!shutdownRequested && client->getAuthState() != telegram::AuthState::LoggedIn) {
-            auto state = client->getAuthState();
-            logger->debug("Authorization state: " + std::to_string(static_cast<int>(state)));
-
-            if (state == telegram::AuthState::LoggedOut || state == telegram::AuthState::WaitingForPhoneNumber) {
-                std::cout << "Enter phone number (e.g. +79123456789): " << std::flush;
-                std::string phone;
-                std::cin >> phone;
-                if (std::cin.eof() || std::cin.fail() || shutdownRequested) return;
-                logger->info("Sending phone number...");
-                auto future = client->login(phone);
-                auto status = future.wait_for(std::chrono::seconds(30));
-                if (status == std::future_status::timeout) {
-                    logger->error("Login timeout");
-                    return;
-                }
-                future.get();
-            } else if (state == telegram::AuthState::WaitingForCode) {
-                std::cout << "Enter auth code: " << std::flush;
-                std::string code;
-                std::cin >> code;
-                if (std::cin.eof() || std::cin.fail() || shutdownRequested) return;
-                logger->info("Sending authentication code...");
-                auto future = client->setAuthCode(code);
-                auto status = future.wait_for(std::chrono::seconds(30));
-                if (status == std::future_status::timeout) {
-                    logger->error("Authentication code timeout");
-                    return;
-                }
-                future.get();
-            } else if (state == telegram::AuthState::WaitingForPassword) {
-                std::cout << "Enter 2FA password: " << std::flush;
-                std::string password;
-                std::cin >> password;
-                if (std::cin.eof() || std::cin.fail() || shutdownRequested) return;
-                logger->info("Sending 2FA password...");
-                auto future = client->setPassword(password);
-                auto status = future.wait_for(std::chrono::seconds(30));
-                if (status == std::future_status::timeout) {
-                    logger->error("2FA password timeout");
-                    return;
-                }
-                future.get();
-            } else if (state == telegram::AuthState::Error) {
-                logger->error("Authentication error, please restart the application.");
-                return;
-            } else {
-                std::this_thread::sleep_for(std::chrono::milliseconds(100));
-            }
-        }
-        if (!shutdownRequested) {
-            logger->info("Logged in successfully.");
-        }
-    } catch (const std::exception& e) {
-        if (!shutdownRequested) {
-            logger->error("Authorization error: " + std::string(e.what()));
-        }
-    }
-}
-
 // Поток для чтения команд из консоли
 void consoleCommandsLoop(std::atomic<bool>& shutdownRequested) {
     std::string line;
     while (!shutdownRequested.load() && std::getline(std::cin, line)) {
         // Убираем пробелы и управляющие символы в начале/конце
-        size_t start = line.find_first_not_of(" \t\n\r");
+        size_t start = line.find_first_not_of(" 	\n\r");
         if (start == std::string::npos) continue; // пустая строка
-        size_t end = line.find_last_not_of(" \t\n\r");
+        size_t end = line.find_last_not_of(" 	\n\r");
         line = line.substr(start, end - start + 1);
 
         std::cout << "> " << std::flush;
@@ -204,28 +101,16 @@ int main() {
         tdConfig.api_hash = cfg.telegram.api_hash;
         tdConfig.database_directory = cfg.telegram.database_directory;
 
-        logger->info("Starting connection thread...");
-        std::thread connectThread(runConnect, client, tdConfig, logger);
-
-        if (shutdownRequested) {
-            if (connectThread.joinable()) {
-                connectThread.detach();
+        // ---- Блокирующая авторизация: подключение + ввод номера/кода/2FA ----
+        logger->info("Starting authorization...");
+        if (!auth::blockingAuthorize(client, tdConfig, logger, shutdownRequested)) {
+            if (shutdownRequested.load()) {
+                logger->info("Application terminated during authorization.");
+                return 0;
             }
-            logger->info("Application terminated early.");
-            return 0;
-        }
-
-        if (connectThread.joinable()) {
-            connectThread.join();
-        }
-
-        if (!connected) {
-            logger->error("Failed to connect to Telegram. Exiting.");
+            logger->error("Authorization failed. Exiting.");
             return 1;
         }
-
-        logger->info("Starting authorization...");
-        std::thread authThread(runAuthorization, client, logger, std::ref(shutdownRequested));
 
         logger->info("Initializing event queue...");
         auto queue = std::make_shared<event::PriorityEventQueue>(logger);
@@ -337,55 +222,24 @@ int main() {
         );
         std::thread loopThread([&loop]() { loop.run(); });
 
-        // Поток мониторинга соединения – переподключение при потере связи
-        auto telegramApiId = cfg.telegram.api_id;
-        auto telegramApiHash = cfg.telegram.api_hash;
-        auto telegramDbDir = cfg.telegram.database_directory;
-        std::thread monitorThread([client, logger,
-                                    telegramApiId, telegramApiHash, telegramDbDir]() {
+        // Поток мониторинга соединения – пингует Telegram и логирует состояние
+        std::thread monitorThread([client, logger]() {
             int consecutive_failures = 0;
             while (!shutdownRequested.load()) {
                 std::this_thread::sleep_for(std::chrono::seconds(10));
                 if (shutdownRequested.load()) break;
-                
-                // Делаем реальный ping — проверяем связность с серверами
                 try {
                     auto pingFuture = client->ping();
                     auto pingStatus = pingFuture.wait_for(std::chrono::seconds(5));
                     if (pingStatus == std::future_status::ready && pingFuture.get()) {
-                        // Пинг успешен — сбрасываем счётчик ошибок
                         if (consecutive_failures > 0) {
                             logger->info("Connection recovered after ping check");
                         }
                         consecutive_failures = 0;
                     } else {
-                        // Пинг не прошёл — увеличиваем счётчик
                         consecutive_failures++;
-                        logger->info("Ping check failed (failure #" + std::to_string(consecutive_failures) + ")");
-                        
-                        // После 2 неудачных пингов — считаем связь потерянной
-                        if (consecutive_failures >= 2) {
-                            logger->warn("Соединение с Telegram потеряно, пробуем переподключиться...");
-                            connected = false;
-                            try {
-                                telegram::TdConfig tdConfig;
-                                tdConfig.api_id = telegramApiId;
-                                tdConfig.api_hash = telegramApiHash;
-                                tdConfig.database_directory = telegramDbDir;
-                                auto future = client->connect(tdConfig);
-                                auto status = future.wait_for(std::chrono::seconds(10));
-                                if (status == std::future_status::ready) {
-                                    future.get();
-                                    logger->info("Переподключение к Telegram успешно.");
-                                    connected = true;
-                                    consecutive_failures = 0;
-                                } else {
-                                    logger->warn("Не удалось создать соединение с серверами телеграмм, проверьте соединение с интернетом");
-                                }
-                            } catch (const std::exception& e) {
-                                logger->warn("Не удалось создать соединение с серверами телеграмм, проверьте соединение с интернетом");
-                            }
-                        }
+                        logger->warn("Ping check failed (failure #" +
+                                     std::to_string(consecutive_failures) + ")");
                     }
                 } catch (const std::exception& e) {
                     consecutive_failures++;
@@ -417,58 +271,44 @@ int main() {
             force_exit_timer.detach();
         }
 
+        logger->info("Stopping agent loop...");
+        loop.stop();
+
         logger->info("Disconnecting Telegram client...");
         client->disconnect();
 
-        loop.stop();
+        // Ждём остановки loopThread (до 5 секунд)
         if (loopThread.joinable()) {
             auto start = std::chrono::steady_clock::now();
             while (loopThread.joinable() &&
-                   std::chrono::steady_clock::now() - start < std::chrono::seconds(2) &&
+                   std::chrono::steady_clock::now() - start < std::chrono::seconds(5) &&
                    !signalShutdown.load()) {
-                std::this_thread::sleep_for(std::chrono::seconds(30));
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
             }
             if (signalShutdown.load()) {
-                logger->warn("Signal received, aborting thread wait.");
+                logger->warn("Signal received, aborting loop thread wait.");
                 loopThread.detach();
             } else if (loopThread.joinable()) {
-                logger->warn("Loop thread did not stop after 30 sec, detaching.");
+                logger->warn("Loop thread did not stop after 5 sec, detaching.");
                 loopThread.detach();
             } else {
                 loopThread.join();
             }
         }
 
-        if (authThread.joinable()) {
-            auto start = std::chrono::steady_clock::now();
-            while (authThread.joinable() &&
-                   std::chrono::steady_clock::now() - start < std::chrono::seconds(1) &&
-                   !signalShutdown.load()) {
-                std::this_thread::sleep_for(std::chrono::seconds(30));
-            }
-            if (signalShutdown.load()) {
-                logger->warn("Signal received, aborting thread wait.");
-                loopThread.detach();
-            } else if (authThread.joinable()) {
-                logger->warn("Auth thread did not stop after 30 sec, detaching.");
-                authThread.detach();
-            } else {
-                authThread.join();
-            }
-        }
-
+        // Ждём остановки cmdThread (до 3 секунд)
         if (cmdThread.joinable()) {
             auto start = std::chrono::steady_clock::now();
             while (cmdThread.joinable() &&
-                   std::chrono::steady_clock::now() - start < std::chrono::seconds(1) &&
+                   std::chrono::steady_clock::now() - start < std::chrono::seconds(3) &&
                    !signalShutdown.load()) {
-                std::this_thread::sleep_for(std::chrono::seconds(30));
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
             }
             if (signalShutdown.load()) {
-                logger->warn("Signal received, aborting thread wait.");
-                loopThread.detach();
+                logger->warn("Signal received, aborting command thread wait.");
+                cmdThread.detach();
             } else if (cmdThread.joinable()) {
-                logger->warn("Command thread did not stop after 30 sec, detaching.");
+                logger->warn("Command thread did not stop after 3 sec, detaching.");
                 cmdThread.detach();
             } else {
                 cmdThread.join();

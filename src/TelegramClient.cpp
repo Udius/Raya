@@ -260,41 +260,39 @@ void TelegramClient::processUpdate(td::td_api::object_ptr<td::td_api::Object> up
         auto& state = updateState->authorization_state_;
         int32_t stateId = state->get_id();
 
+        AuthState newAuthState;
+        bool shouldSetAuthState = false;
+        bool shouldCompleteConnect = false;
+
         if (stateId == td::td_api::authorizationStateWaitCode::ID) {
-            setAuthState(AuthState::WaitingForCode);
-            authReady_ = true;
-            if (running_.load() && isNetworkConnected_.load()) {
-                if (connectCompletePromise_) {
-                    connectCompletePromise_->set_value();
-                }
-            }
+            newAuthState = AuthState::WaitingForCode;
+            shouldSetAuthState = true;
+            shouldCompleteConnect = !promiseSet_.load() && running_.load() && isNetworkConnected_.load();
         } else if (stateId == td::td_api::authorizationStateWaitPassword::ID) {
-            setAuthState(AuthState::WaitingForPassword);
-            authReady_ = true;
-            if (running_.load() && isNetworkConnected_.load()) {
-                if (connectCompletePromise_) {
-                    connectCompletePromise_->set_value();
-                }
-            }
+            newAuthState = AuthState::WaitingForPassword;
+            shouldSetAuthState = true;
+            shouldCompleteConnect = !promiseSet_.load() && running_.load() && isNetworkConnected_.load();
         } else if (stateId == td::td_api::authorizationStateReady::ID) {
-            setAuthState(AuthState::LoggedIn);
-            authReady_ = true;
-            if (running_.load() && isNetworkConnected_.load()) {
-                if (connectCompletePromise_) {
-                    connectCompletePromise_->set_value();
-                }
-            }
+            newAuthState = AuthState::LoggedIn;
+            shouldSetAuthState = true;
+            shouldCompleteConnect = !promiseSet_.load() && running_.load() && isNetworkConnected_.load();
         } else if (stateId == td::td_api::authorizationStateLoggingOut::ID ||
-                stateId == td::td_api::authorizationStateClosed::ID) {
-            setAuthState(AuthState::LoggedOut);
+                   stateId == td::td_api::authorizationStateClosed::ID) {
+            newAuthState = AuthState::LoggedOut;
+            shouldSetAuthState = true;
             authReady_ = false;
         } else if (stateId == td::td_api::authorizationStateWaitPhoneNumber::ID) {
-            setAuthState(AuthState::WaitingForPhoneNumber);
+            newAuthState = AuthState::WaitingForPhoneNumber;
+            shouldSetAuthState = true;
+            shouldCompleteConnect = !promiseSet_.load() && running_.load() && isNetworkConnected_.load();
+        }
+
+        if (shouldSetAuthState) {
+            setAuthState(newAuthState);
             authReady_ = true;
-            if (running_.load() && isNetworkConnected_.load()) {
-                if (connectCompletePromise_) {
-                    connectCompletePromise_->set_value();
-                }
+            if (shouldCompleteConnect && connectCompletePromise_) {
+                connectCompletePromise_->set_value();
+                promiseSet_ = true;
             }
         }
     }
@@ -504,6 +502,20 @@ AFuture<void> TelegramClient::deleteMessage(int64_t chatId, int64_t messageId) {
     });
 }
 
+AFuture<void> TelegramClient::markMessagesRead(int64_t chatId, int64_t firstMessageId) {
+    if (authState_ != AuthState::LoggedIn) {
+        throw std::logic_error("Not logged in");
+    }
+
+    auto request = td::td_api::make_object<td::td_api::openChat>();
+    request->chat_id_ = chatId;
+
+    auto future = sendQueryTyped<td::td_api::ok>(std::move(request));
+    return std::async(std::launch::async, [future = std::move(future)]() mutable {
+        future.get();
+    });
+}
+
 // ------------------------------------------------------------------
 // Получение списка чатов (заглушка)
 // ------------------------------------------------------------------
@@ -584,10 +596,11 @@ void TelegramClient::setConnectionStateReady() {
     bool wasConnected = isNetworkConnected_.exchange(true);
     if (!wasConnected) {
         logger_->info("Network connection established");
-        // Проверяем: сеть готова + авторизация не LoggedOut
-        if (running_.load() && authReady_.load()) {
+        // Проверяем: сеть готова + авторизация не LoggedOut + promise ещё не установлен
+        if (running_.load() && authReady_.load() && !promiseSet_.load()) {
             if (connectCompletePromise_) {
                 connectCompletePromise_->set_value();
+                promiseSet_ = true;
             }
         }
     }

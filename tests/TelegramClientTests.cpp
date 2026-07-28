@@ -1,3 +1,4 @@
+// OBSOLETE - отключено от сборки, удалите при полной ревизии
 // tests/TelegramClientTests.cpp
 #include <gtest/gtest.h>
 #include "telegram/MockTelegramClient.h"

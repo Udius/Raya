@@ -38,6 +38,7 @@ public:
     virtual AFuture<MessageResult> sendMessage(int64_t chatId, const std::string& text) = 0;
     virtual AFuture<void> editMessage(int64_t chatId, int64_t messageId, const std::string& newText) = 0;
     virtual AFuture<void> deleteMessage(int64_t chatId, int64_t messageId) = 0;
+    virtual AFuture<void> markMessagesRead(int64_t chatId, int64_t firstMessageId) = 0;
 
     // ----- Получение данных -----
     virtual AFuture<std::vector<ChatInfo>> getChats() = 0;

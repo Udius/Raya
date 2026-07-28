@@ -184,4 +184,11 @@ void UserOutput::onSelfModelUpdated(const std::string& description,
     needEmptyLine_ = true;
 }
 
+void UserOutput::printGrey(const std::string& text, OutputLevel level) {
+    if (level_ < level) return;
+    if (needEmptyLine_) { printLine(""); needEmptyLine_ = false; }
+    printWithPrefix("> ", text, useColors_ ? COLOR_GRAY : "");
+    needEmptyLine_ = true;
+}
+
 } // namespace common
