@@ -11,6 +11,7 @@
 #include <thread>
 #include <future>
 #include <regex>
+#include <mutex>
 
 // Простая реализация JSON-парсинга без внешних зависимостей
 // Используем nlohmann/json, который уже есть в проекте
@@ -114,6 +115,16 @@ bool AgentMainLoop::isPapikChat(int64_t chatId) const {
     return chatId == papikChatId_;
 }
 
+bool AgentMainLoop::isChatAllowed(int64_t chatId) const {
+    if (accessMode_ == "papik_only") {
+        return isPapikChat(chatId);
+    } else if (accessMode_ == "pinned_only") {
+        return isPapikChat(chatId) || client_->isChatPinned(chatId);
+    } else {
+        return true;
+    }
+}
+
 int64_t AgentMainLoop::selectHighestPriorityChat(
     const std::vector<telegram::ChatInfo>& unreadChats) {
     
@@ -131,15 +142,18 @@ int64_t AgentMainLoop::selectHighestPriorityChat(
     
     // Приоритет 2: закреплённый чат (с unread_count > 0)
     for (const auto& chat : unreadChats) {
-        if (client_->isChatPinned(chat.id)) {
+        if (client_->isChatPinned(chat.id) && isChatAllowed(chat.id)) {
             logger_->debug("Selected pinned chat: " + std::to_string(chat.id));
             return chat.id;
         }
     }
     
     // Приоритет 3: самый старый чат (первый в списке — TDLib возвращает по убыванию приоритета)
-    logger_->debug("Selected oldest chat: " + std::to_string(unreadChats[0].id));
-    return unreadChats[0].id;
+    if (isChatAllowed(unreadChats[0].id)) {
+        logger_->debug("Selected oldest chat: " + std::to_string(unreadChats[0].id));
+        return unreadChats[0].id;
+    }
+    return 0;
 }
 
 // ===== Основной цикл =====
@@ -150,13 +164,15 @@ AgentMainLoop::AgentMainLoop(
     int64_t papikChatId,
     std::shared_ptr<common::ILogger> logger,
     std::shared_ptr<common::UserOutput> userOutput,
-    const std::string& tempPath)
+    const std::string& tempPath,
+    const std::string& accessMode)
     : client_(std::move(client))
     , handler_(std::move(handler))
     , papikChatId_(papikChatId)
     , logger_(logger ? logger : std::make_shared<common::NullLogger>())
     , userOutput_(std::move(userOutput))
-    , tempPath_(tempPath) {
+    , tempPath_(tempPath)
+    , accessMode_(accessMode) {
     
     // Создаём директорию для temp файла, если не существует
     std::filesystem::path path(tempPath_);
@@ -221,6 +237,14 @@ void AgentMainLoop::mainLoop() {
             // Шаг 3: Выбираем самый приоритетный чат
             int64_t selectedChatId = selectHighestPriorityChat(unreadChats);
             if (selectedChatId == 0) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(500));
+                continue;
+            }
+            
+            // Проверяем доступ
+            if (!isChatAllowed(selectedChatId)) {
+                logger_->warn("[MainLoop] Chat " + std::to_string(selectedChatId) + 
+                              " ignored (access mode: " + accessMode_ + ")");
                 continue;
             }
             
@@ -247,11 +271,12 @@ void AgentMainLoop::mainLoop() {
 
 void AgentMainLoop::processChat(int64_t chatId) {
     bool hasInsertMessages = false;
-    int i = 0;
+    
+    // Очередь создаётся ОДИН РАЗ до входа в цикл (теперь shared_ptr)
+    auto queue = std::make_shared<MessageQueue>(chatId, client_, logger_);
+    queue->startAsync();  // поток запускается и ждёт сообщений
     
     do {
-        i++;
-
         // Шаг 4: Собираем непрочитанные сообщения
         auto messages = collectUnreadMessages(chatId);
         
@@ -268,13 +293,8 @@ void AgentMainLoop::processChat(int64_t chatId) {
             messageIds.push_back(msg.id);
         }
 
-        // SplitMessagesForReading(texts, messageIds);
-        // Если текста много, больше 1024 токенов, то нужно разбить сообщения и подавать их в LLM порционно
-        // Сначала пытаться просто разделить сообщения на группы, если же есть сообщение, которое само по себе больше 2048 токенов
-        // То разбить уже само это сообщение на логические части: по абзацам или просто по середине (жёсткой обрезкой)
-        
         logger_->info("Collected " + std::to_string(texts.size()) + 
-                     " messages from chat " + std::to_string(chatId));
+                      " messages from chat " + std::to_string(chatId));
         
         // Сохраняем сессию в temp
         TempData data = loadTempData();
@@ -299,7 +319,7 @@ void AgentMainLoop::processChat(int64_t chatId) {
         // Шаг 7: Отправляем действие "печатает" (не ждём LLM)
         sendTypingAction(chatId);
         
-        // Шаг 8: Ожидаем ответ от ЛЛМ (вот здесь блокируемся)
+        // Шаг 8: Ожидаем ответ от ЛЛМ (блокируемся)
         std::string response;
         try {
             response = responseFuture.get();
@@ -316,76 +336,59 @@ void AgentMainLoop::processChat(int64_t chatId) {
             break;
         }
         
-        // Шаг 9: Разбиваем ответ на сообщения с задержками и запускаем очередь
+        // Шаг 9: Разбиваем ответ и добавляем в очередь
         auto splitParts = splitResponse(response);
-        
-        if (splitParts.empty()) {
-            logger_->debug("Empty split response for chat " + std::to_string(chatId));
-            break;
-        }
-        
-        // Создаём очередь отправки
-        std::vector<MessageQueue::QueuedMessage> queuedMessages;
-        for (const auto& [text, delay] : splitParts) {
-            if (!text.empty()) {
-                queuedMessages.push_back({text, delay});
-            }
-        }
-        
-        if (!queuedMessages.empty()) {
-            MessageQueue queue(chatId, client_, queuedMessages, logger_);
-            queue.startAsync();
-            
-            // Очищаем сессию из temp (сообщения отправляются)
-            TempData dataAfter = loadTempData();
-            if (dataAfter.sessions.count(chatId)) {
-                dataAfter.sessions[chatId].messageIds.clear();
-                saveTempData(dataAfter);
-            }
-            
-            // Шаг 10: Проверяем "втиснувшиеся" сообщения
-            std::this_thread::sleep_for(std::chrono::milliseconds(500));
-            auto newMessages = collectUnreadMessages(chatId);
-            
-            if (!newMessages.empty()) {
-                logger_->info("Found " + std::to_string(newMessages.size()) + 
-                             " insert messages in chat " + std::to_string(chatId));
-                
-                // Отменяем очередь — новые сообщения имеют приоритет
-                queue.cancel();
-                queue.waitForCompletion();
-                
-                // Пересылаем втиснувшиеся как reply
-                std::vector<int64_t> newMessageIds;
-                for (const auto& msg : newMessages) {
-                    newMessageIds.push_back(msg.id);
+        if (!splitParts.empty()) {
+            std::vector<MessageQueue::QueuedMessage> queuedMessages;
+            for (const auto& [text, delay] : splitParts) {
+                if (!text.empty()) {
+                    queuedMessages.push_back({text, delay});
                 }
-                
-                hasInsertMessages = processInsertMessages(chatId, chatId, newMessageIds);
-            } else {
-                // Нет новых сообщений — ждём завершения очереди
-                logger_->debug("Waiting for message queue to complete...");
-                queue.waitForCompletion();
-                hasInsertMessages = false;
             }
+            if (!queuedMessages.empty()) {
+                queue->addMessages(queuedMessages);
+            }
+        }
+        
+        // Очищаем сессию из temp (сообщения уже в очереди)
+        TempData dataAfter = loadTempData();
+        if (dataAfter.sessions.count(chatId)) {
+            dataAfter.sessions[chatId].messageIds.clear();
+            saveTempData(dataAfter);
+        }
+        /*
+        // Шаг 10: Проверяем "втиснувшиеся" сообщения
+        auto newMessages = collectUnreadMessages(chatId);
+        
+        if (!newMessages.empty()) {
+            logger_->info("Found " + std::to_string(newMessages.size()) + 
+                         " insert messages in chat " + std::to_string(chatId));
+            
+            // Добавляем втиснувшиеся с задержкой 6 секунд
+            std::vector<MessageQueue::QueuedMessage> insertMessages;
+            for (const auto& msg : newMessages) {
+                insertMessages.push_back({msg.text, 6.0});
+            }
+            queue->addMessages(insertMessages);
+            hasInsertMessages = true;
         } else {
             hasInsertMessages = false;
         }
-        
-    } while (hasInsertMessages && !shouldStop_.load() || i >= 3);
+        */
+    } while (hasInsertMessages && !shouldStop_.load());
     
-    // Выходим из чата
+    // Выходим из чата: останавливаем очередь и ждём завершения отправки
+    logger_->info("processChat: stopping message queue for chat " + std::to_string(chatId));
+    queue->stop();                // устанавливаем флаг остановки
+    queue->waitForCompletion();   // дожидаемся завершения потока (join)
+    
+    // Закрываем чат
     try {
         client_->closeChat(chatId).get();
         logger_->info("Closed chat: " + std::to_string(chatId));
     } catch (const std::exception& e) {
-        logger_->error("Failed to close chat " + std::to_string(chatId) + 
-                      ": " + std::string(e.what()));
+        logger_->error("Failed to close chat: " + std::string(e.what()));
     }
-    
-    // Очищаем temp полностью при выходе
-    TempData clean;
-    saveTempData(clean);
 }
 
 // ===== Методы обработки чата =====
@@ -561,20 +564,19 @@ bool AgentMainLoop::processInsertMessages(int64_t chatId, int64_t fromChatId,
 
 MessageQueue::MessageQueue(int64_t chatId,
                            std::shared_ptr<telegram::ITelegramClient> client,
-                           const std::vector<QueuedMessage>& messages,
                            std::shared_ptr<common::ILogger> logger)
     : chatId_(chatId)
     , client_(std::move(client))
-    , messages_(messages)
-    , logger_(std::move(logger)) {}
+    , logger_(std::move(logger))
+    , running_(false)
+    , stopped_(false)
+    , cancelled_(false)
+    , complete_(false) {}
 
 MessageQueue::~MessageQueue() {
-    cancel();
+    stop();
     if (workerThread_.joinable()) {
         workerThread_.join();
-    }
-    if (typingThread_.joinable()) {
-        typingThread_.join();
     }
 }
 
@@ -583,25 +585,40 @@ void MessageQueue::startAsync() {
         logger_->warn("MessageQueue already running for chat " + std::to_string(chatId_));
         return;
     }
-    
-    logger_->info("MessageQueue started for chat " + std::to_string(chatId_) + 
-                 " with " + std::to_string(messages_.size()) + " messages");
-    
+    logger_->info("MessageQueue started for chat " + std::to_string(chatId_));
     workerThread_ = std::thread(&MessageQueue::worker, this);
 }
 
-void MessageQueue::cancel() {
+void MessageQueue::addMessages(const std::vector<QueuedMessage>& messages) {
+    {
+        std::lock_guard<std::mutex> lock(queueMutex_);
+        messages_.insert(messages_.end(), messages.begin(), messages.end());
+    }
+    cv_.notify_one();
+    logger_->debug("MessageQueue: added " + std::to_string(messages.size()) +
+                   " messages for chat " + std::to_string(chatId_) +
+                   " (total in queue: " + std::to_string(messages_.size()) + ")");
+}
+
+void MessageQueue::stop() {
     if (!running_.load()) return;
-    
-    logger_->info("MessageQueue cancelling for chat " + std::to_string(chatId_));
-    cancelled_.store(true);
-    running_.store(false);
+    logger_->info("MessageQueue stopping for chat " + std::to_string(chatId_));
+    stopped_.store(true);
+    cv_.notify_all();
+    // Не вызываем join() здесь – пусть waitForCompletion() сделает это.
 }
 
 void MessageQueue::waitForCompletion() {
     if (workerThread_.joinable()) {
         workerThread_.join();
     }
+    running_.store(false);
+    logger_->info("MessageQueue completed for chat " + std::to_string(chatId_));
+}
+
+void MessageQueue::cancel() {
+    cancelled_.store(true);
+    cv_.notify_all();
 }
 
 bool MessageQueue::isComplete() const {
@@ -613,55 +630,67 @@ bool MessageQueue::isCancelled() const {
 }
 
 void MessageQueue::worker() {
-    std::this_thread::sleep_for(std::chrono::milliseconds(1000));
-    client_->sendChatAction(chatId_, "typing").get();
     try {
-        for (size_t i = 0; i < messages_.size(); ++i) {
-            if (cancelled_.load()) break;
-            
-            const auto& msg = messages_[i];
-            
+        while (!cancelled_.load()) {
+            QueuedMessage msg;
+            {
+                std::unique_lock<std::mutex> lock(queueMutex_);
+                cv_.wait(lock, [this] {
+                    return !messages_.empty() || cancelled_.load() || stopped_.load();
+                });
+
+                if (cancelled_.load()) {
+                    messages_.clear();
+                    break;
+                }
+
+                // Если остановлены и очередь пуста – выходим
+                if (stopped_.load() && messages_.empty()) {
+                    break;
+                }
+
+                // Если очередь пуста (проснулись по другой причине) – продолжаем ждать
+                if (messages_.empty()) {
+                    continue;
+                }
+
+                msg = messages_.front();
+                messages_.erase(messages_.begin());
+            }
+
+            // Отправляем действие "печатает" перед каждым сообщением
+            try {
+                client_->sendChatAction(chatId_, "typing").get();
+            } catch (const std::exception& e) {
+                logger_->warn("Failed to send typing action: " + std::string(e.what()));
+            }
+
             // Отправляем сообщение
             if (!msg.text.empty()) {
                 try {
-                    auto result = client_->sendMessage(chatId_, msg.text).get();
-                    logger_->debug("MessageQueue: sent message " + std::to_string(i + 1) + 
-                                  "/" + std::to_string(messages_.size()) + 
-                                  " to chat " + std::to_string(chatId_));
+                    client_->sendMessage(chatId_, msg.text).get();
+                    logger_->debug("MessageQueue: sent message to chat " + std::to_string(chatId_));
                 } catch (const std::exception& e) {
-                    logger_->error("MessageQueue: failed to send message " + 
-                                  std::to_string(i + 1) + ": " + std::string(e.what()));
+                    logger_->error("MessageQueue: failed to send message: " + std::string(e.what()));
                 }
             }
-            
-            // Если это не последнее сообщение и не отменено — ждём задержку
-            if (i + 1 < messages_.size() && !cancelled_.load()) {
-                client_->cancelChatAction(chatId_).get();
-                client_->sendChatAction(chatId_, "typing").get();
 
+            // Задержка перед следующим сообщением
+            if (msg.delay > 0.0) {
                 std::this_thread::sleep_for(
                     std::chrono::milliseconds(static_cast<int>(msg.delay * 1000))
                 );
             }
         }
-        
+
         complete_.store(true);
         running_.store(false);
-        
-        // Отменяем действие "печатает" когда очередь завершена
-        if (!cancelled_.load()) {
-            try {
-                client_->cancelChatAction(chatId_).get();
-                logger_->debug("MessageQueue: cancelled typing action for chat " + 
-                              std::to_string(chatId_));
-            } catch (const std::exception& e) {
-                logger_->warn("MessageQueue: failed to cancel typing action: " + 
-                             std::string(e.what()));
-            }
-        }
-        
-        logger_->info("MessageQueue completed for chat " + std::to_string(chatId_));
-        
+
+        // Отменяем действие "печатает" при завершении
+        try {
+            client_->cancelChatAction(chatId_).get();
+        } catch (...) {}
+
     } catch (const std::exception& e) {
         logger_->error("MessageQueue worker error: " + std::string(e.what()));
         complete_.store(true);

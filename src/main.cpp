@@ -207,7 +207,8 @@ int main() {
             cfg.auth.papik_chat_id, 
             logger,
             userOutput,
-            tempPath.string()
+            tempPath.string(),
+            cfg.auth.chat_access_mode
         );
         std::thread loopThread([&loop]() { loop.run(); });
 

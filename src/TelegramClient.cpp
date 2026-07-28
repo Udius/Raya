@@ -738,6 +738,8 @@ AFuture<std::vector<telegram::ITelegramClient::ChatMessage>> TelegramClient::get
                 if (static_cast<int>(result.size()) >= limit) break;
             }
             
+            std::reverse(result.begin(), result.end());
+
             return result;
         } catch (const std::exception& e) {
             throw;

@@ -23,47 +23,62 @@ namespace core {
  */
 class MessageQueue {
 public:
+    // Структура одного элемента очереди
     struct QueuedMessage {
         std::string text;
-        double delay;  // задержка в секундах перед отправкой (0 = сразу)
+        double delay; // задержка в секундах перед следующим сообщением (после этого)
     };
 
+    // Конструктор: создаёт очередь для конкретного чата
     MessageQueue(int64_t chatId,
                  std::shared_ptr<telegram::ITelegramClient> client,
-                 const std::vector<QueuedMessage>& messages,
                  std::shared_ptr<common::ILogger> logger);
-    
+
+    // Деструктор: останавливает поток, если он ещё не остановлен
     ~MessageQueue();
 
-    /// Запустить очередь в отдельном потоке
+    // Запускает фоновый поток (если ещё не запущен)
     void startAsync();
-    
-    /// Отменить очередь и остановить отправку
-    void cancel();
-    
-    /// Дождаться завершения или отмены
+
+    // Добавляет список сообщений в очередь и пробуждает поток
+    void addMessages(const std::vector<QueuedMessage>& messages);
+
+    // Останавливает приём новых сообщений, но даёт отправить все уже добавленные.
+    // После вызова stop() новые сообщения через addMessages() уже не будут обработаны.
+    void stop();
+
+    // Блокирует вызывающий поток до полного завершения рабочего потока (после stop()).
+    // Обычно вызывается после stop() чтобы дождаться окончания отправки.
     void waitForCompletion();
-    
-    /// Проверить, завершена ли очередь
-    [[nodiscard]] bool isComplete() const;
-    
-    /// Проверить, отменена ли очередь
-    [[nodiscard]] bool isCancelled() const;
+
+    // Отменяет все текущие операции: очищает очередь и завершает поток как можно скорее.
+    // Используется для экстренной остановки.
+    void cancel();
+
+    // Проверяет, завершена ли очередь (все сообщения отправлены и поток остановлен)
+    bool isComplete() const;
+
+    // Проверяет, была ли вызвана отмена
+    bool isCancelled() const;
 
 private:
+    // Рабочий метод, выполняемый в отдельном потоке
     void worker();
-    void sendTypingLoop();
 
     int64_t chatId_;
     std::shared_ptr<telegram::ITelegramClient> client_;
-    std::vector<QueuedMessage> messages_;
     std::shared_ptr<common::ILogger> logger_;
 
-    std::atomic<bool> running_{false};
-    std::atomic<bool> cancelled_{false};
-    std::atomic<bool> complete_{false};
+    std::mutex queueMutex_;
+    std::condition_variable cv_;
+    std::vector<QueuedMessage> messages_;
+
     std::thread workerThread_;
-    std::thread typingThread_;
+
+    std::atomic<bool> running_{false};    // true, если поток запущен
+    std::atomic<bool> stopped_{false};    // true, когда вызван stop()
+    std::atomic<bool> cancelled_{false};  // true, когда вызван cancel()
+    std::atomic<bool> complete_{false};   // true, когда все отправлено и поток завершен
 };
 
 /**
@@ -92,7 +107,8 @@ public:
         int64_t papikChatId,
         std::shared_ptr<common::ILogger> logger = std::make_shared<common::NullLogger>(),
         std::shared_ptr<common::UserOutput> userOutput = nullptr,
-        const std::string& tempPath = "build/tdata/temp.json"
+        const std::string& tempPath = "build/tdata/temp.json",
+        const std::string& accessMode = "all"
     );
     
     ~AgentMainLoop();
@@ -125,6 +141,7 @@ private:
     std::shared_ptr<common::UserOutput> userOutput_;
     int64_t papikChatId_;
     std::string tempPath_;
+    std::string accessMode_;
 
     std::atomic<bool> running_{false};
     std::atomic<bool> shouldStop_{false};
@@ -147,6 +164,9 @@ private:
     
     /// Проверить, является ли чат чатом папика
     bool isPapikChat(int64_t chatId) const;
+    
+    /// Проверить, разрешён ли чат по accessMode
+    bool isChatAllowed(int64_t chatId) const;
     
     // ===== Основной цикл =====
     
