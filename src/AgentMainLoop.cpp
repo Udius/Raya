@@ -354,6 +354,7 @@ void AgentMainLoop::processChat(int64_t chatId) {
         TempData dataAfter = loadTempData();
         if (dataAfter.sessions.count(chatId)) {
             dataAfter.sessions[chatId].messageIds.clear();
+            dataAfter.openChats.clear();
             saveTempData(dataAfter);
         }
         /*

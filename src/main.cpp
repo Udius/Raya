@@ -187,7 +187,7 @@ int main() {
             toolRegistry, userOutput, selfModel,
             cfg.self_model.update_after_n_responses,
             cfg.features.rebuild_intent_cache,
-            ragMemory
+            ragMemory, client
         );
 
         // Подключаем embeddingClient к WorkingMemory

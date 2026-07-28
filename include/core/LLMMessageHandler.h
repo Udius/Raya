@@ -1,5 +1,6 @@
 #pragma once
 #include "core/IMessageHandler.h"
+#include "telegram/ITelegramClient.h"
 #include "IOpenAIChat.h"
 #include "common/ILogger.h"
 #include "common/UserOutput.h"
@@ -30,7 +31,8 @@ public:
         std::shared_ptr<SelfModelManager> selfModel = nullptr,
         int updateAfterNResponses = 5,
         bool rebuildIntentCache = false,
-        std::shared_ptr<core::RAGMemory> ragMemory = nullptr
+        std::shared_ptr<core::RAGMemory> ragMemory = nullptr,
+        std::shared_ptr<telegram::ITelegramClient> telegramClient = nullptr
     );
     std::string handle(const event::Event& event) override;
 
@@ -101,6 +103,9 @@ private:
 
     // Долговременная RAG-память
     std::shared_ptr<core::RAGMemory> ragMemory_;
+
+    // Telegram-клиент (через интерфейс)
+    std::shared_ptr<telegram::ITelegramClient> client_;
 
     static constexpr int MAX_TOOL_ITERATIONS = 5;
 };

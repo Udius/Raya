@@ -2,6 +2,7 @@
 #include "core/LLMMessageHandler.h"
 #include "core/RAGMemory.h"
 #include "event/Event.h"
+#include "telegram/ITelegramClient.h"
 
 #include <chrono>
 #include <nlohmann/json.hpp>
@@ -27,7 +28,8 @@ LLMMessageHandler::LLMMessageHandler(
     std::shared_ptr<SelfModelManager> selfModel,
     int updateAfterNResponses,
     bool rebuildIntentCache,
-    std::shared_ptr<core::RAGMemory> ragMemory)
+    std::shared_ptr<core::RAGMemory> ragMemory,
+    std::shared_ptr<telegram::ITelegramClient> client)
     : openAI_(std::move(openAI))
     , logger_(std::move(logger))
     , userOutput_(std::move(userOutput))
@@ -38,7 +40,9 @@ LLMMessageHandler::LLMMessageHandler(
     , selfModel_(std::move(selfModel))
     , updateAfterNResponses_(updateAfterNResponses)
     , workingMemory_(std::make_shared<WorkingMemory>(historyDir_, logger_))
-    , ragMemory_(std::move(ragMemory)) {
+    , ragMemory_(std::move(ragMemory))
+    , client_(std::move(client)) {
+
     std::filesystem::create_directories(historyDir_);
     std::filesystem::create_directories("../cache");
 }
@@ -105,7 +109,9 @@ void LLMMessageHandler::prepareUserMessage(int64_t chatId, const std::string& us
 
 // Сборка финального системного промпта: базовая часть + контекст рабочей памяти + RAG
 std::string LLMMessageHandler::buildSystemPrompt(int64_t chatId, const std::string& userText) {
-    std::string sysPrompt = "Current chat ID = " + std::to_string(chatId) + "\n";
+    std::string chatTitle = client_->getChat(chatId).get().title;
+    std::string sysPrompt = "**Current chat ID = " + std::to_string(chatId) + "current chatTitle = " + chatTitle + "**\n";
+    std::cout << "\n\n" + sysPrompt << "\n\n";
 
     sysPrompt += workingMemory_->compile_memory_to_instructions(chatId, systemPrompt_, selfModel_, userOutput_, logger_);
     logger_->debug("[LLM] Chat " + std::to_string(chatId) + " system prompt size: " +
