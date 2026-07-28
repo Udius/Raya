@@ -630,6 +630,7 @@ bool MessageQueue::isCancelled() const {
 }
 
 void MessageQueue::worker() {
+    client_->sendChatAction(chatId_, "typing").get();
     try {
         while (!cancelled_.load()) {
             QueuedMessage msg;
@@ -658,13 +659,6 @@ void MessageQueue::worker() {
                 messages_.erase(messages_.begin());
             }
 
-            // Отправляем действие "печатает" перед каждым сообщением
-            try {
-                client_->sendChatAction(chatId_, "typing").get();
-            } catch (const std::exception& e) {
-                logger_->warn("Failed to send typing action: " + std::string(e.what()));
-            }
-
             // Отправляем сообщение
             if (!msg.text.empty()) {
                 try {
@@ -677,6 +671,8 @@ void MessageQueue::worker() {
 
             // Задержка перед следующим сообщением
             if (msg.delay > 0.0) {
+                client_->cancelChatAction(chatId_).get();
+                client_->sendChatAction(chatId_, "typing").get();
                 std::this_thread::sleep_for(
                     std::chrono::milliseconds(static_cast<int>(msg.delay * 1000))
                 );
