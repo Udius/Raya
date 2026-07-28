@@ -13,6 +13,10 @@ public:
 
     std::string handle(const event::Event& event) override;
 
+    std::future<std::string> handleBatchAsync(int64_t chatId,
+                                               const std::vector<std::string>& messages,
+                                               const std::vector<int64_t>& messageIds) override;
+
 private:
     std::shared_ptr<common::ILogger> logger_;
 };

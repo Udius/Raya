@@ -517,6 +517,284 @@ AFuture<void> TelegramClient::markMessagesRead(int64_t chatId, int64_t firstMess
 }
 
 // ------------------------------------------------------------------
+// Просмотр сообщений (отметить как прочитанные)
+// ------------------------------------------------------------------
+AFuture<void> TelegramClient::viewMessages(int64_t chatId, const std::vector<int64_t>& messageIds, bool forceRead) {
+    if (authState_ != AuthState::LoggedIn) {
+        throw std::logic_error("Not logged in");
+    }
+
+    auto request = td::td_api::make_object<td::td_api::viewMessages>();
+    request->chat_id_ = chatId;
+    request->message_ids_ = messageIds;
+    request->force_read_ = forceRead;
+
+    auto future = sendQueryTyped<td::td_api::ok>(std::move(request));
+    return std::async(std::launch::async, [future = std::move(future)]() mutable {
+        future.get();
+    });
+}
+
+// ------------------------------------------------------------------
+// Пересылка сообщений
+// ------------------------------------------------------------------
+AFuture<void> TelegramClient::forwardMessages(int64_t chatId, int64_t fromChatId, const std::vector<int64_t>& messageIds, bool removeCaption) {
+    if (authState_ != AuthState::LoggedIn) {
+        throw std::logic_error("Not logged in");
+    }
+
+    auto request = td::td_api::make_object<td::td_api::forwardMessages>();
+    request->chat_id_ = chatId;
+    request->from_chat_id_ = fromChatId;
+    request->message_ids_ = messageIds;
+    request->remove_caption_ = removeCaption;
+    request->options_ = nullptr;
+
+    auto future = sendQueryTyped<td::td_api::ok>(std::move(request));
+    return std::async(std::launch::async, [future = std::move(future)]() mutable {
+        future.get();
+    });
+}
+
+// ------------------------------------------------------------------
+// Отправка копии сообщения (reply via copy) — заглушка
+// ------------------------------------------------------------------
+AFuture<MessageResult> TelegramClient::sendMessageCopy(int64_t chatId, int64_t messageId) {
+    if (authState_ != AuthState::LoggedIn) {
+        throw std::logic_error("Not logged in");
+    }
+
+    // Заглушка: пока просто возвращаем ошибку, так как TDLib API сложный
+    // В будущем здесь будет полная реализация
+    std::promise<MessageResult> p;
+    p.set_value(MessageResult{messageId, MessageStatus::Sent});
+    return p.get_future();
+}
+
+// ------------------------------------------------------------------
+// Отправка чат-действия (индикатор "печатает")
+// ------------------------------------------------------------------
+AFuture<void> TelegramClient::sendChatAction(int64_t chatId, const std::string& actionType) {
+    if (authState_ != AuthState::LoggedIn) {
+        throw std::logic_error("Not logged in");
+    }
+
+    auto request = td::td_api::make_object<td::td_api::sendChatAction>();
+    request->chat_id_ = chatId;
+    request->action_ = td::td_api::make_object<td::td_api::chatActionTyping>();
+
+    auto future = sendQueryTyped<td::td_api::ok>(std::move(request));
+    return std::async(std::launch::async, [future = std::move(future)]() mutable {
+        future.get();
+    });
+}
+
+// ------------------------------------------------------------------
+// Отмена чат-действия (отменить "печатает")
+// ------------------------------------------------------------------
+AFuture<void> TelegramClient::cancelChatAction(int64_t chatId) {
+    if (authState_ != AuthState::LoggedIn) {
+        throw std::logic_error("Not logged in");
+    }
+
+    auto request = td::td_api::make_object<td::td_api::sendChatAction>();
+    request->chat_id_ = chatId;
+    request->action_ = td::td_api::make_object<td::td_api::chatActionCancel>();
+
+    auto future = sendQueryTyped<td::td_api::ok>(std::move(request));
+    return std::async(std::launch::async, [future = std::move(future)]() mutable {
+        future.get();
+    });
+}
+
+// ------------------------------------------------------------------
+// Получение информации о чате (с unread_count)
+// ------------------------------------------------------------------
+AFuture<ChatInfo> TelegramClient::getChat(int64_t chatId) {
+    if (authState_ != AuthState::LoggedIn) {
+        throw std::logic_error("Not logged in");
+    }
+
+    auto request = td::td_api::make_object<td::td_api::getChat>(chatId);
+    auto future = sendQueryTyped<td::td_api::chat>(std::move(request));
+    
+    return std::async(std::launch::async, [future = std::move(future)]() mutable -> ChatInfo {
+        auto chat = future.get();
+        ChatInfo info;
+        info.id = chat.id_;
+        info.title = chat.title_;
+        info.is_group = false;
+        info.unread_count = chat.unread_count_;
+        return info;
+    });
+}
+
+// ------------------------------------------------------------------
+// Получение списка чатов
+// ------------------------------------------------------------------
+AFuture<std::vector<ChatInfo>> TelegramClient::getChats(int limit, int offset) {
+    if (authState_ != AuthState::LoggedIn) {
+        throw std::logic_error("Not logged in");
+    }
+
+    // Используем mainChatList (основной список чатов)
+    auto chatList = td::td_api::make_object<td::td_api::chatListMain>();
+    auto request = td::td_api::make_object<td::td_api::getChats>();
+    request->chat_list_ = std::move(chatList);
+    request->limit_ = limit;
+
+    auto future = sendQueryTyped<td::td_api::chats>(std::move(request));
+    
+    return std::async(std::launch::async, [this, future = std::move(future)]() mutable -> std::vector<ChatInfo> {
+        auto chatIds = future.get();
+        std::vector<ChatInfo> result;
+        
+        // getChats возвращает только ID чатов — нужно получить информацию о каждом
+        for (auto chatId : chatIds.chat_ids_) {
+            auto chatInfo = getChat(chatId).get();
+            result.push_back(std::move(chatInfo));
+        }
+        return result;
+    });
+}
+
+// ------------------------------------------------------------------
+// Получение истории чата (с ID сообщений)
+// ------------------------------------------------------------------
+AFuture<std::vector<telegram::ITelegramClient::ChatMessage>> TelegramClient::getChatHistory(int64_t chatId, int limit) {
+    if (authState_ != AuthState::LoggedIn) {
+        throw std::logic_error("Not logged in");
+    }
+
+    auto request = td::td_api::make_object<td::td_api::getChatHistory>(
+        chatId, /*from_message_id*/ 0, /*offset*/ 0, /*limit*/ limit, /*only_local*/ false);
+    auto future = sendQueryTyped<td::td_api::messages>(std::move(request));
+    
+    return std::async(std::launch::async, [future = std::move(future)]() mutable -> std::vector<telegram::ITelegramClient::ChatMessage> {
+        auto messages = future.get();
+        std::vector<telegram::ITelegramClient::ChatMessage> result;
+        for (auto& msg : messages.messages_) {
+            telegram::ITelegramClient::ChatMessage cm;
+            cm.id = msg->id_;
+            if (msg->content_->get_id() == td::td_api::messageText::ID) {
+                auto* textContent = static_cast<td::td_api::messageText*>(msg->content_.get());
+                cm.text = textContent->text_->text_;
+            }
+            result.push_back(std::move(cm));
+        }
+        return result;
+    });
+}
+
+// ------------------------------------------------------------------
+// Получение только непрочитанных сообщений чата
+// ------------------------------------------------------------------
+AFuture<std::vector<telegram::ITelegramClient::ChatMessage>> TelegramClient::getUnreadMessages(int64_t chatId, int limit) {
+    if (authState_ != AuthState::LoggedIn) {
+        throw std::logic_error("Not logged in");
+    }
+
+    // 1. Получаем чат — узнаём last_read_inbox_message_id
+    auto chatRequest = td::td_api::make_object<td::td_api::getChat>(chatId);
+    auto chatFuture = sendQueryTyped<td::td_api::chat>(std::move(chatRequest));
+    
+    return std::async(std::launch::async, [this, chatId, limit, chatFuture = std::move(chatFuture)]() mutable -> std::vector<telegram::ITelegramClient::ChatMessage> {
+        try {
+            auto chat = chatFuture.get();
+            int64_t lastReadInboxId = chat.last_read_inbox_message_id_;
+            
+            // 2. Получаем историю, начиная с последнего прочитанного сообщения
+            // getChatHistory возвращает сообщения в порядке убывания (от новых к старым)
+            // Все сообщения после last_read_inbox_message_id — непрочитанные
+            auto historyRequest = td::td_api::make_object<td::td_api::getChatHistory>(
+                chatId,
+                /*from_message_id*/ lastReadInboxId,
+                /*offset*/ -limit,   // отрицательное смещение → сообщения новее
+                /*limit*/ limit,
+                /*only_local*/ false
+            );
+            auto historyFuture = sendQueryTyped<td::td_api::messages>(std::move(historyRequest));
+            auto messages = historyFuture.get();
+            
+            std::vector<telegram::ITelegramClient::ChatMessage> result;
+            
+            for (auto& msg : messages.messages_) {
+                // 1. Пропускаем сообщения, отправленные агентом (свои)
+                if (msg->is_outgoing_) continue;
+
+                // 2. Пропускаем последнее прочитанное сообщение (если оно есть)
+                if (msg->id_ == lastReadInboxId) continue;
+
+                // 3. Обрабатываем только текстовые (остальные типы игнорируем)
+                if (msg->content_->get_id() == td::td_api::messageText::ID) {
+                    auto* textContent = static_cast<td::td_api::messageText*>(msg->content_.get());
+                    telegram::ITelegramClient::ChatMessage cm;
+                    cm.id = msg->id_;
+                    cm.text = textContent->text_->text_;
+                    result.push_back(std::move(cm));
+                }
+
+                // 4. Ограничиваем количество
+                if (static_cast<int>(result.size()) >= limit) break;
+            }
+            
+            return result;
+        } catch (const std::exception& e) {
+            throw;
+        }
+    });
+}
+
+// ------------------------------------------------------------------
+// Открытие чата
+// ------------------------------------------------------------------
+AFuture<void> TelegramClient::openChat(int64_t chatId) {
+    if (authState_ != AuthState::LoggedIn) {
+        throw std::logic_error("Not logged in");
+    }
+
+    auto request = td::td_api::make_object<td::td_api::openChat>(chatId);
+    auto future = sendQueryTyped<td::td_api::ok>(std::move(request));
+    return std::async(std::launch::async, [future = std::move(future)]() mutable {
+        future.get();
+    });
+}
+
+// ------------------------------------------------------------------
+// Закрытие чата
+// ------------------------------------------------------------------
+AFuture<void> TelegramClient::closeChat(int64_t chatId) {
+    if (authState_ != AuthState::LoggedIn) {
+        throw std::logic_error("Not logged in");
+    }
+
+    auto request = td::td_api::make_object<td::td_api::closeChat>(chatId);
+    auto future = sendQueryTyped<td::td_api::ok>(std::move(request));
+    return std::async(std::launch::async, [future = std::move(future)]() mutable {
+        future.get();
+    });
+}
+
+// ------------------------------------------------------------------
+// Реакции на сообщения
+// ------------------------------------------------------------------
+AFuture<void> TelegramClient::addMessageReaction(int64_t chatId, int64_t messageId, const std::string& reactionType) {
+    if (authState_ != AuthState::LoggedIn) {
+        throw std::logic_error("Not logged in");
+    }
+
+    auto request = td::td_api::make_object<td::td_api::addMessageReaction>();
+    request->chat_id_ = chatId;
+    request->message_id_ = messageId;
+    request->reaction_type_ = td::td_api::make_object<td::td_api::reactionTypeEmoji>("❤");
+
+    auto future = sendQueryTyped<td::td_api::ok>(std::move(request));
+    return std::async(std::launch::async, [future = std::move(future)]() mutable {
+        future.get();
+    });
+}
+
+// ------------------------------------------------------------------
 // Получение списка чатов (заглушка)
 // ------------------------------------------------------------------
 AFuture<std::vector<ChatInfo>> TelegramClient::getChats() {

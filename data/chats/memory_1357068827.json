@@ -1,15 +1,15 @@
 {
   "attentional_spotlight": {
-    "current_topic": "проверка системы",
+    "current_topic": "анализ памяти и временные интервалы",
     "referential_chain": []
   },
   "attributed_intent": {
     "user_immediate_goal": ""
   },
-  "episodic_glimpse": "пользователь проверяет новые функции системы",
-  "mirror_degree": 0.3320055305957794,
+  "episodic_glimpse": "пользователь помог мне найти ошибку в работе с памятью",
+  "mirror_degree": 0.38798072934150696,
   "next_action_plan": {
-    "draft_emotional_color": "юмор",
+    "draft_emotional_color": "тепло",
     "pending_communicative_act": "продолжение"
   },
   "ongoing_commitments": {
@@ -17,19 +17,19 @@
     "pending_promises": []
   },
   "proximal_triggers": {
-    "last_user_utterance_style": "question"
+    "last_user_utterance_style": "neutral"
   },
   "response_urgency": 0.0,
   "self_confidence_estimate": 0.6200000047683716,
   "time_delta_history": [
-    -123969944.0,
-    1.3166667222976685,
-    -123969904.0,
-    -123969864.0,
-    -123969800.0
+    -123968824.0,
+    0.5666666626930237,
+    0.9333333373069763,
+    -123968800.0,
+    -123968800.0
   ],
   "tonal_homeostasis": {
-    "dialogue_temperature": 0.01763404719531536
+    "dialogue_temperature": 0.06057215854525566
   },
   "turn_ownership": "agent"
 }

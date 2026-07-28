@@ -40,7 +40,19 @@ public:
     AFuture<void> deleteMessage(int64_t chatId, int64_t messageId) override;
     AFuture<void> markMessagesRead(int64_t chatId, int64_t firstMessageId) override;
 
+    AFuture<void> viewMessages(int64_t chatId, const std::vector<int64_t>& messageIds, bool forceRead) override;
+    AFuture<void> forwardMessages(int64_t chatId, int64_t fromChatId, const std::vector<int64_t>& messageIds, bool removeCaption) override;
+    AFuture<MessageResult> sendMessageCopy(int64_t chatId, int64_t messageId) override;
+    AFuture<void> sendChatAction(int64_t chatId, const std::string& actionType) override;
+    AFuture<void> cancelChatAction(int64_t chatId) override;
+    AFuture<ChatInfo> getChat(int64_t chatId) override;
+    AFuture<std::vector<ChatInfo>> getChats(int limit, int offset) override;
     AFuture<std::vector<ChatInfo>> getChats() override;
+    AFuture<std::vector<ChatMessage>> getChatHistory(int64_t chatId, int limit) override;
+    AFuture<std::vector<ChatMessage>> getUnreadMessages(int64_t chatId, int limit) override;
+    AFuture<void> openChat(int64_t chatId) override;
+    AFuture<void> closeChat(int64_t chatId) override;
+    AFuture<void> addMessageReaction(int64_t chatId, int64_t messageId, const std::string& reactionType) override;
 
     std::uint64_t addMessageListener(MessageCallback callback) override;
     void removeMessageListener(std::uint64_t listenerId) override;

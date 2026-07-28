@@ -40,6 +40,44 @@ public:
     virtual AFuture<void> deleteMessage(int64_t chatId, int64_t messageId) = 0;
     virtual AFuture<void> markMessagesRead(int64_t chatId, int64_t firstMessageId) = 0;
 
+    // ----- Просмотр сообщений (отметить как прочитанные) -----
+    virtual AFuture<void> viewMessages(int64_t chatId, const std::vector<int64_t>& messageIds, bool forceRead) = 0;
+
+    // ----- Пересылка сообщений -----
+    virtual AFuture<void> forwardMessages(int64_t chatId, int64_t fromChatId, const std::vector<int64_t>& messageIds, bool removeCaption) = 0;
+
+    // ----- Отправка копии сообщения (reply via copy) -----
+    virtual AFuture<MessageResult> sendMessageCopy(int64_t chatId, int64_t messageId) = 0;
+
+    // ----- Чат-действие (отправить action: typing, typing_for_contact, etc.) -----
+    virtual AFuture<void> sendChatAction(int64_t chatId, const std::string& actionType) = 0;
+    
+    // ----- Отмена чат-действия (отменить "печатает") -----
+    virtual AFuture<void> cancelChatAction(int64_t chatId) = 0;
+
+    // ----- Получение информации о чате (с unread_count) -----
+    virtual AFuture<ChatInfo> getChat(int64_t chatId) = 0;
+
+    // ----- Получение списка чатов -----
+    virtual AFuture<std::vector<ChatInfo>> getChats(int limit, int offset) = 0;
+
+    // ----- Получение истории чата (с ID сообщений) -----
+    struct ChatMessage {
+        int64_t id;
+        std::string text;
+    };
+    virtual AFuture<std::vector<ChatMessage>> getChatHistory(int64_t chatId, int limit) = 0;
+
+    // ----- Получение только непрочитанных сообщений чата -----
+    virtual AFuture<std::vector<ChatMessage>> getUnreadMessages(int64_t chatId, int limit) = 0;
+
+    // ----- Открытие/закрытие чата -----
+    virtual AFuture<void> openChat(int64_t chatId) = 0;
+    virtual AFuture<void> closeChat(int64_t chatId) = 0;
+
+    // ----- Реакции на сообщения -----
+    virtual AFuture<void> addMessageReaction(int64_t chatId, int64_t messageId, const std::string& reactionType) = 0;
+
     // ----- Получение данных -----
     virtual AFuture<std::vector<ChatInfo>> getChats() = 0;
 

@@ -1,9 +1,7 @@
 #include "config/Config.h"
 #include "telegram/ITelegramClient.h"
-#include "event/PriorityEventQueue.h"
 #include "event/PriorityResolver.h"
 #include "core/AgentMainLoop.h"
-#include "core/EchoMessageHandler.h"
 #include "core/LLMMessageHandler.h"
 #include "core/RAGMemory.h"
 #include "core/BuiltInTools.h"
@@ -45,9 +43,9 @@ void consoleCommandsLoop(std::atomic<bool>& shutdownRequested) {
     std::string line;
     while (!shutdownRequested.load() && std::getline(std::cin, line)) {
         // Убираем пробелы и управляющие символы в начале/конце
-        size_t start = line.find_first_not_of(" 	\n\r");
+        size_t start = line.find_first_not_of(" \t\n\r");
         if (start == std::string::npos) continue; // пустая строка
-        size_t end = line.find_last_not_of(" 	\n\r");
+        size_t end = line.find_last_not_of(" \t\n\r");
         line = line.substr(start, end - start + 1);
 
         std::cout << "> " << std::flush;
@@ -78,7 +76,7 @@ int main() {
 
     try {
         auto logger = std::make_shared<common::ConsoleLogger>(
-            common::ConsoleLogger::fromString("info") // можно заменить на cfg.logging.level после загрузки
+            common::ConsoleLogger::fromString("info")
         );
 
         logger->info("Loading configuration...");
@@ -112,18 +110,7 @@ int main() {
             return 1;
         }
 
-        logger->info("Initializing event queue...");
-        auto queue = std::make_shared<event::PriorityEventQueue>(logger);
-
-        logger->info("Initializing priority resolver...");
-        auto resolver = std::make_shared<event::PriorityResolver>();
-        if (cfg.auth.papik_chat_id != 0) {
-            resolver->setPapikChatId(cfg.auth.papik_chat_id);
-            logger->info("Papik chat ID set to " + std::to_string(cfg.auth.papik_chat_id));
-        }
-
         logger->info("Creating message handler...");
-        // auto handler = std::make_shared<core::EchoMessageHandler>(logger);
         // Загружаем настройки LLM
         auto llmEndpoint = cfg.llm.endpoint;
         auto llmApiKey = cfg.llm.api_key;
@@ -210,15 +197,17 @@ int main() {
         }
 
         logger->info("Starting main agent loop...");
+        
+        // Определяем абсолютный путь к temp.json относительно рабочего каталога
+        std::filesystem::path tempPath = std::filesystem::current_path() / "tdata" / "temp.json";
+        
         core::AgentMainLoop loop(
             client, 
-            queue, 
             handler, 
-            resolver, 
             cfg.auth.papik_chat_id, 
-            cfg.auth.chat_access_mode, 
             logger,
-            userOutput
+            userOutput,
+            tempPath.string()
         );
         std::thread loopThread([&loop]() { loop.run(); });
 

@@ -275,6 +275,37 @@ std::string LLMMessageHandler::handleMaxIterationsExceeded(int64_t chatId,
     return errorMsg;
 }
 
+// ========== Основной публичный метод для массива сообщений (асинхронно) ==========
+
+std::future<std::string> LLMMessageHandler::handleBatchAsync(int64_t chatId, 
+                                                              const std::vector<std::string>& messages,
+                                                              const std::vector<int64_t>& messageIds) {
+    return std::async(std::launch::async, [this, chatId, messages, messageIds]() -> std::string {
+        if (messages.empty()) {
+            logger_->debug("LLMMessageHandler::handleBatchAsync called with empty messages");
+            return "";
+        }
+
+        // Объединяем все сообщения в одно (разделитель — новая строка)
+        std::string combinedText;
+        for (size_t i = 0; i < messages.size(); ++i) {
+            if (i > 0) combinedText += "\n\n";
+            combinedText += messages[i];
+        }
+
+        logger_->info("LLMMessageHandler::handleBatchAsync: processing " + 
+                      std::to_string(messages.size()) + " messages for chat " + 
+                      std::to_string(chatId));
+
+        // Создаём временное событие для обработки через существующую логику
+        event::TelegramMessage tempMsg{chatId, messageIds.empty() ? 0 : messageIds[0], combinedText};
+        event::Event ev(event::EventPriority::Normal, "telegram_batch", std::move(tempMsg));
+
+        // Переиспользуем существующий handle
+        return handle(ev);
+    });
+}
+
 // ========== Основной публичный метод ==========
 
 std::string LLMMessageHandler::handle(const event::Event& event) {

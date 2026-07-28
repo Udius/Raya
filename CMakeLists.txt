@@ -54,13 +54,6 @@ include_directories(include)
 # 4. Библиотеки проекта
 # ------------------------------------------------------------------
 
-add_library(event_queue
-    src/PriorityEventQueue.cpp
-    src/MockEventQueue.cpp
-    src/PriorityResolver.cpp
-)
-target_include_directories(event_queue PUBLIC include)
-
 add_library(telegram
     src/TelegramClient.cpp
     src/MockTelegramClient.cpp
@@ -89,11 +82,11 @@ add_library(core
     src/EmbeddingClient.cpp
     src/SelfModelManager.cpp
     src/AuthFlow.cpp
+    src/PriorityResolver.cpp
 )
 
 target_include_directories(core PUBLIC include)
 target_link_libraries(core
-    event_queue
     telegram
     config
     rag_memory 
@@ -132,7 +125,6 @@ target_include_directories(ai_agent PRIVATE include src ${TDLIB_INCLUDE_DIR})
 
 target_link_libraries(ai_agent
     core
-    event_queue
     telegram
     config
     ${TDLIB_STATIC_LIBS}
