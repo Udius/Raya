@@ -38,3 +38,7 @@ cmake_install.cmake
 
 # Конфиг!
 config.toml
+
+# Данные
+data/
+*/data/
