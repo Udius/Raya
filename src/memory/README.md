@@ -43,31 +43,194 @@ Memory отвечает за хранение фактов, событий, пр
 появятся на этапе storage. Это сохраняет модуль инкапсулированным и тестируемым,
 а доменную логику — независимой от способа персистентности.
 
-## Что намеренно не реализовано на первом этапе
+## SQLite storage (этап 2)
 
-- База данных и миграции.
-- SQL-схемы.
+### Назначение
+
+Инфраструктурный слой постоянного хранения Memory на SQLite. Обеспечивает
+персистентность записей памяти, связей, evidence и entity-links между запусками
+приложения. Не подключён к рабочему приложению — используется только через
+репозитории и тесты.
+
+### Требуемый Ubuntu-пакет
+
+```bash
+sudo apt install libsqlite3-dev
+```
+
+### Структура файлов SQLite-слоя
+
+| Файл | Ответственность |
+| --- | --- |
+| `sqlite/SqliteDatabase.h` / `.cpp` | RAII-владелец `sqlite3*`, pragma-конфигурация, транзакции. |
+| `sqlite/SqliteStatement.h` | RAII-обёртка над `sqlite3_stmt*`. |
+| `sqlite/SqliteConverters.h` | Централизованные конвертеры: enum ↔ text, timestamp ↔ int64 ms, optional/null bind/column. |
+| `sqlite/Migrations.h` / `.cpp` | Список зарегистрированных миграций (version, name, SQL). |
+| `sqlite/MigrationRunner.h` / `.cpp` | Применение миграций: транзакционно, идемпотентно, с проверкой версии. |
+| `sqlite/SqliteMemoryRecordRepository.h` / `.cpp` | Реализация `IMemoryRecordRepository` на SQLite. |
+| `sqlite/SqliteMemoryEvidenceRepository.h` / `.cpp` | Реализация `IMemoryEvidenceRepository`. |
+| `sqlite/SqliteMemoryEntityLinkRepository.h` / `.cpp` | Реализация `IMemoryEntityLinkRepository`. |
+| `sqlite/SqliteMemoryLinkRepository.h` / `.cpp` | Реализация `IMemoryLinkRepository`. |
+
+### Схема базы данных
+
+**Таблица `memory_records`:**
+
+| Колонна | Тип | Ограничения |
+| --- | --- | --- |
+| `id` | TEXT | PRIMARY KEY NOT NULL |
+| `kind` | TEXT | NOT NULL, CHECK (8 значений) |
+| `origin` | TEXT | NOT NULL, CHECK (5 значений) |
+| `status` | TEXT | NOT NULL, CHECK (4 значения) |
+| `text` | TEXT | NOT NULL |
+| `confidence` | REAL | NOT NULL, CHECK [0, 1] |
+| `importance` | REAL | NOT NULL, CHECK [0, 1] |
+| `sensitivity` | TEXT | NOT NULL, CHECK (3 значения) |
+| `created_at` | INTEGER | NOT NULL |
+| `updated_at` | INTEGER | NOT NULL |
+| `temporal_start` | INTEGER | nullable |
+| `temporal_end` | INTEGER | nullable |
+| `temporal_precision` | TEXT | nullable, CHECK (6 значений) |
+| `attributes_json` | TEXT | NOT NULL |
+| `schema_version` | INTEGER | NOT NULL, CHECK > 0 |
+
+CHECK: `created_at <= updated_at`, `temporal_end >= temporal_start` (если оба не NULL).
+
+Индексы: `idx_memory_records_status`, `idx_memory_records_kind`.
+
+**Таблица `memory_links` (направленные связи):**
+
+| Колонна | Тип | Ограничения |
+| --- | --- | --- |
+| `from_id` | TEXT | NOT NULL, FK → memory_records(id) ON DELETE CASCADE |
+| `to_id` | TEXT | NOT NULL, FK → memory_records(id) ON DELETE CASCADE |
+| `type` | TEXT | NOT NULL, CHECK (6 значений) |
+
+PRIMARY KEY: `(from_id, to_id, type)`. CHECK: `from_id != to_id`.
+Индексы: `idx_memory_links_from`, `idx_memory_links_to`.
+
+**Таблица `memory_entity_links`:**
+
+| Колонна | Тип | Ограничения |
+| --- | --- | --- |
+| `memory_id` | TEXT | NOT NULL, FK → memory_records(id) ON DELETE CASCADE |
+| `entity_id` | TEXT | NOT NULL |
+| `role` | TEXT | NOT NULL, CHECK (5 значений) |
+
+PRIMARY KEY: `(memory_id, entity_id, role)`.
+Индексы: `idx_memory_entity_links_memory`, `idx_memory_entity_links_entity`.
+Нет FK на entity_id — отдельной таблицы сущностей не существует.
+
+**Таблица `memory_evidence`:**
+
+| Колонна | Тип | Ограничения |
+| --- | --- | --- |
+| `id` | TEXT | PRIMARY KEY NOT NULL |
+| `memory_id` | TEXT | NOT NULL, FK → memory_records(id) ON DELETE CASCADE |
+| `type` | TEXT | NOT NULL, CHECK (5 значений) |
+| `source_ref` | TEXT | NOT NULL |
+| `excerpt` | TEXT | nullable |
+| `created_at` | INTEGER | NOT NULL |
+
+Индекс: `idx_memory_evidence_memory`.
+
+**Таблица `schema_migrations`:**
+
+| Колонна | Тип | Ограничения |
+| --- | --- | --- |
+| `version` | INTEGER | PRIMARY KEY NOT NULL |
+| `name` | TEXT | NOT NULL |
+| `applied_at` | INTEGER | NOT NULL |
+
+### Формат данных
+
+- **Идентификаторы:** TEXT (исходное строковое значение).
+- **Enum:** TEXT со стабильными текстовыми значениями (не порядковые номера).
+- **Timestamps:** INTEGER — Unix time в миллисекундах UTC.
+- **Optional/null:** NULL в SQLite, `std::nullopt` в C++.
+- **Bool:** не используется в текущей схеме.
+
+### Правила внешних ключей и политика удаления
+
+- `foreign_keys = ON` включается при открытии базы.
+- Все FK используют `ON DELETE CASCADE`: удаление записи памяти автоматически
+  удаляет связанные links, entity-links и evidence. Это предотвращает
+  orphaned-записи.
+- Нет FK на таблицу сущностей — отдельной таблицы сущностей нет.
+
+### Механизм миграций
+
+1. Служебная таблица `schema_migrations` создаётся в migration 001.
+2. Каждая миграция: номер версии, имя, SQL.
+3. Миграции применяются в порядке возрастания версии.
+4. Каждая миграция выполняется транзакционно.
+5. Повторный запуск безопасен — применённые миграции пропускаются.
+6. Если версия базы новее поддерживаемой — открытие завершается с ошибкой.
+7. Миграции хранятся как SQL-строки в `Migrations.cpp` (не зависят от рабочей директории).
+
+### Способ создания репозиториев
+
+```cpp
+memory::sqlite::Database db("/path/to/memory.db");
+auto migResult = memory::sqlite::runMigrations(db);
+
+memory::sqlite::SqliteMemoryRecordRepository     recordRepo(db);
+memory::sqlite::SqliteMemoryEvidenceRepository   evidenceRepo(db);
+memory::sqlite::SqliteMemoryEntityLinkRepository entityLinkRepo(db);
+memory::sqlite::SqliteMemoryLinkRepository       linkRepo(db);
+```
+
+Все четыре репозитория разделяют одно соединение. Сериализация доступа
+обеспечивается `busy_timeout = 5000` и последовательным выполнением.
+Код не объявляется потокобезопасным без внешней синхронизации.
+
+### Команды сборки и тестов
+
+```bash
+# Сборка target memory
+make -j$(nproc) memory
+
+# Сборка тестов
+make -j$(nproc) memory_storage_tests
+
+# Запуск тестов
+ctest -R memory_storage_tests --output-on-failure
+# или напрямую:
+./memory_storage_tests
+```
+
+### Ограничения текущей версии
+
+- `supersedeMemory()` не атомарна (нет транзакционного API в репозиториях).
+- Нет потокобезопасности — требуется внешняя синхронизация для параллельного доступа.
+- Нет FTS, embeddings, retrieval.
+- Не подключён к `AgentMainLoop` или `main.cpp`.
+- Нет удаления записей через интерфейс репозитория (только cascade через SQL).
+- `save()` использует `INSERT OR REPLACE` — повторное сохранение с тем же PK
+  заменяет запись (идемпотентно для доменного слоя).
+
+## Что намеренно не реализовано
+
 - Векторное хранилище и embeddings.
 - Retrieval и ранжирование.
 - LLM-вызовы и извлечение памяти из сообщений (extraction).
 - Интеграция с `AgentMainLoop` и `main.cpp`.
-- Тесты, mock-репозитории, in-memory repository.
-- Транзакции / UnitOfWork.
+- Транзакционный API / UnitOfWork.
+- Атомарный `supersedeMemory()`.
 
 ## Требование атомарности supersedeMemory
 
 `supersedeMemory` состоит из нескольких последовательных операций репозиториев:
 сохранение новой записи, сохранение связи `Supersedes` и перевод старой записи в
 статус `Superseded`. Текущие интерфейсы репозиториев не предоставляют транзакций,
-поэтому операция **не атомарна**. После появления транзакционной
-storage-реализации `supersedeMemory` должна выполняться в рамках единой
-транзакции с откатом при сбое любого шага.
+поэтому операция **не атомарна**. После появления транзакционного API
+`supersedeMemory` должна выполняться в рамках единой транзакции с откатом при
+сбое любого шага.
 
 ## Направление дальнейшего развития
 
-1. **Storage и миграции** — конкретные реализации репозиториев, схема БД,
-   транзакции.
-2. **Extraction** — извлечение воспоминаний из сообщений и взаимодействий.
-3. **Retrieval** — поиск, ранжирование и подготовка памяти для агента
+1. **Extraction** — извлечение воспоминаний из сообщений и взаимодействий.
+2. **Retrieval** — поиск, ранжирование и подготовка памяти для агента
    (векторное хранилище, embeddings).
+3. **Транзакции** — транзакционный API для атомарного `supersedeMemory()`.
 4. **Интеграция с агентом** — подключение к `AgentMainLoop`.

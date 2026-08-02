@@ -27,6 +27,26 @@ public:
         std::uint32_t schemaVersion);
 
     // ------------------------------------------------------------------
+    // Восстановление записи из хранилища с произвольным статусом.
+    // В отличие от create(), не валидирует text/confidence/importance,
+    // так как данные уже прошли валидацию при первоначальном сохранении.
+    // ------------------------------------------------------------------
+    static MemoryRecord reconstitute(
+        const MemoryId& id,
+        MemoryKind kind,
+        MemoryOrigin origin,
+        MemoryStatus status,
+        const std::string& text,
+        float confidence,
+        float importance,
+        Sensitivity sensitivity,
+        MemoryTimestamp createdAt,
+        MemoryTimestamp updatedAt,
+        std::optional<TemporalScope> temporalScope,
+        const std::string& attributesJson,
+        std::uint32_t schemaVersion);
+
+    // ------------------------------------------------------------------
     // Доступ только для чтения ко всем полям.
     // ------------------------------------------------------------------
     const MemoryId& id() const noexcept { return id_; }

@@ -38,6 +38,7 @@ find_package(toml11 REQUIRED)
 find_package(CURL REQUIRED)
 find_package(OpenMP REQUIRED)
 find_package(Faiss REQUIRED)
+find_package(SQLite3 REQUIRED)
 
 find_path(NLOHMANN_JSON_INCLUDE_DIR NAMES json.hpp PATH_SUFFIXES nlohmann)
 if(NOT NLOHMANN_JSON_INCLUDE_DIR)
@@ -104,8 +105,16 @@ target_link_libraries(config
 add_library(memory
     src/memory/MemoryRecord.cpp
     src/memory/MemoryFacade.cpp
+    src/memory/sqlite/SqliteDatabase.cpp
+    src/memory/sqlite/MigrationRunner.cpp
+    src/memory/sqlite/Migrations.cpp
+    src/memory/sqlite/SqliteMemoryRecordRepository.cpp
+    src/memory/sqlite/SqliteMemoryEvidenceRepository.cpp
+    src/memory/sqlite/SqliteMemoryEntityLinkRepository.cpp
+    src/memory/sqlite/SqliteMemoryLinkRepository.cpp
 )
 target_include_directories(memory PUBLIC include)
+target_link_libraries(memory PRIVATE SQLite::SQLite3)
 
 add_library(rag_memory
     src/RAGMemory.cpp
@@ -176,3 +185,19 @@ target_include_directories(ai_agent PRIVATE ${CURL_INCLUDE_DIRS})
 # # ------------------------------------------------------------------
 # enable_testing()
 # add_test(NAME event_tests COMMAND event_tests)
+
+# ------------------------------------------------------------------
+# 7. Memory storage tests
+# ------------------------------------------------------------------
+enable_testing()
+
+add_executable(memory_storage_tests
+    tests/memory/SqliteMemoryStorageTests.cpp
+)
+target_include_directories(memory_storage_tests PRIVATE include)
+target_link_libraries(memory_storage_tests
+    memory
+    GTest::gtest
+    GTest::gtest_main
+)
+add_test(NAME memory_storage_tests COMMAND memory_storage_tests)

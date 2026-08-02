@@ -107,6 +107,25 @@ MemoryResult<MemoryRecord> MemoryRecord::create(
                         std::move(temporalScope), attributesJson, schemaVersion);
 }
 
+MemoryRecord MemoryRecord::reconstitute(
+    const MemoryId& id,
+    MemoryKind kind,
+    MemoryOrigin origin,
+    MemoryStatus status,
+    const std::string& text,
+    float confidence,
+    float importance,
+    Sensitivity sensitivity,
+    MemoryTimestamp createdAt,
+    MemoryTimestamp updatedAt,
+    std::optional<TemporalScope> temporalScope,
+    const std::string& attributesJson,
+    std::uint32_t schemaVersion) {
+    return MemoryRecord(id, kind, origin, status, text, confidence, importance,
+                        sensitivity, createdAt, updatedAt, std::move(temporalScope),
+                        attributesJson, schemaVersion);
+}
+
 MemoryResult<void> MemoryRecord::transitionTo(MemoryStatus target,
                                               MemoryTimestamp updatedAt) {
     if (updatedAt < updatedAt_) {
