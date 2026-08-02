@@ -1,0 +1,137 @@
+#include "core/memory/MemoryFacade.h"
+
+namespace memory {
+
+MemoryFacade::MemoryFacade(IMemoryRecordRepository& recordRepository,
+                           IMemoryEvidenceRepository& evidenceRepository,
+                           IMemoryEntityLinkRepository& entityLinkRepository,
+                           IMemoryLinkRepository& linkRepository)
+    : recordRepository_(recordRepository)
+    , evidenceRepository_(evidenceRepository)
+    , entityLinkRepository_(entityLinkRepository)
+    , linkRepository_(linkRepository) {}
+
+MemoryResult<void> MemoryFacade::createMemory(MemoryRecord record) {
+    return recordRepository_.save(record);
+}
+
+MemoryResult<std::optional<MemoryRecord>>
+MemoryFacade::getMemory(const MemoryId& id) {
+    return recordRepository_.findById(id);
+}
+
+MemoryResult<void> MemoryFacade::addEvidence(const MemoryEvidence& evidence) {
+    return evidenceRepository_.save(evidence);
+}
+
+MemoryResult<void> MemoryFacade::linkEntity(const MemoryEntityLink& link) {
+    return entityLinkRepository_.save(link);
+}
+
+MemoryResult<void> MemoryFacade::linkMemories(const MemoryLink& link) {
+    return linkRepository_.save(link);
+}
+
+MemoryResult<void> MemoryFacade::retractMemory(const MemoryId& id,
+                                               MemoryTimestamp updatedAt) {
+    auto found = recordRepository_.findById(id);
+    if (!found.ok()) {
+        return found.error();
+    }
+    if (!found.value().has_value()) {
+        return MemoryError{MemoryErrorCode::NotFound,
+                           "retractMemory: memory not found"};
+    }
+
+    MemoryRecord record = *found.value();
+    auto transitionRes = record.retract(updatedAt);
+    if (!transitionRes.ok()) {
+        return transitionRes;
+    }
+
+    return recordRepository_.updateStatus(id, MemoryStatus::Retracted, updatedAt);
+}
+
+MemoryResult<void> MemoryFacade::archiveMemory(const MemoryId& id,
+                                               MemoryTimestamp updatedAt) {
+    auto found = recordRepository_.findById(id);
+    if (!found.ok()) {
+        return found.error();
+    }
+    if (!found.value().has_value()) {
+        return MemoryError{MemoryErrorCode::NotFound,
+                           "archiveMemory: memory not found"};
+    }
+
+    MemoryRecord record = *found.value();
+    auto transitionRes = record.archive(updatedAt);
+    if (!transitionRes.ok()) {
+        return transitionRes;
+    }
+
+    return recordRepository_.updateStatus(id, MemoryStatus::Archived, updatedAt);
+}
+
+MemoryResult<void> MemoryFacade::supersedeMemory(const MemoryRecord& replacement,
+                                                const MemoryId& replacedId,
+                                                MemoryTimestamp updatedAt) {
+    // 1. Получить старую запись.
+    auto found = recordRepository_.findById(replacedId);
+    if (!found.ok()) {
+        return found.error();
+    }
+    if (!found.value().has_value()) {
+        return MemoryError{MemoryErrorCode::NotFound,
+                           "supersedeMemory: replaced memory not found"};
+    }
+
+    const MemoryRecord& oldRecord = *found.value();
+
+    // 2. Старая запись должна быть Active.
+    if (oldRecord.status() != MemoryStatus::Active) {
+        return MemoryError{MemoryErrorCode::Conflict,
+                           "supersedeMemory: replaced memory must be Active"};
+    }
+
+    // 3. replacement должен иметь другой MemoryId.
+    if (replacement.id() == replacedId) {
+        return MemoryError{MemoryErrorCode::InvalidArgument,
+                           "supersedeMemory: replacement must have a different id"};
+    }
+
+    // 4. Проверить доменный переход на локальной копии до любых операций записи.
+    MemoryRecord oldRecordCopy = *found.value();
+    auto transitionRes = oldRecordCopy.markSuperseded(updatedAt);
+    if (!transitionRes.ok()) {
+        return transitionRes;
+    }
+
+    // 5. Сохранить replacement.
+    auto saveRes = recordRepository_.save(replacement);
+    if (!saveRes.ok()) {
+        return saveRes;
+    }
+
+    // 6. Создать и сохранить связь Supersedes.
+    auto linkRes = MemoryLink::create(replacement.id(), replacedId,
+                                      MemoryLinkType::Supersedes);
+    if (!linkRes.ok()) {
+        return linkRes.error();
+    }
+    auto linkSaveRes = linkRepository_.save(linkRes.value());
+    if (!linkSaveRes.ok()) {
+        return linkSaveRes;
+    }
+
+    // 7. Перевести старую запись в Superseded.
+    auto statusRes = recordRepository_.updateStatus(replacedId,
+                                                    MemoryStatus::Superseded,
+                                                    updatedAt);
+    if (!statusRes.ok()) {
+        return statusRes;
+    }
+
+    return MemoryResult<void>{};
+}
+
+} // namespace memory

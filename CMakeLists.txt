@@ -101,6 +101,12 @@ target_link_libraries(config
     toml11::toml11
 )
 
+add_library(memory
+    src/memory/MemoryRecord.cpp
+    src/memory/MemoryFacade.cpp
+)
+target_include_directories(memory PUBLIC include)
+
 add_library(rag_memory
     src/RAGMemory.cpp
     src/EmbeddingClient.cpp

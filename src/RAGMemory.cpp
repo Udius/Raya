@@ -714,7 +714,7 @@ std::vector<MemoryBlock> RAGMemory::retrieve(const std::string& query, const Ret
             if (block.deleted) continue;
 
             // --- Фильтр: chatId ---
-            if (params.chatId >= 0 && block.chatId != params.chatId) continue;
+            //if (params.chatId >= 0 && block.chatId != params.chatId) continue;
 
             // --- Фильтр: tags ---
             if (!params.tags.empty()) {
