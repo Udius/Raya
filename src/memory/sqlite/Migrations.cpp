@@ -121,6 +121,27 @@ const std::vector<Migration>& registeredMigrations() {
                 applied_at  INTEGER NOT NULL
             );
             )SQL"
+        },
+        {
+            2,
+            "002_memory_records_text_not_empty",
+            // ---------------------------------------------------------------
+            // Enforces the domain invariant "text must not be empty after
+            // trimming" at the database level. SQLite cannot ALTER TABLE
+            // ADD CHECK on an existing table, so a BEFORE INSERT trigger is
+            // used instead. The trigger also fires for UPSERT
+            // (INSERT ... ON CONFLICT DO UPDATE), because the BEFORE INSERT
+            // trigger runs before the conflict resolution path.
+            // ---------------------------------------------------------------
+            R"SQL(
+            CREATE TRIGGER IF NOT EXISTS trg_memory_records_text_not_empty
+            BEFORE INSERT ON memory_records
+            WHEN length(trim(NEW.text)) = 0
+            BEGIN
+                SELECT RAISE(ABORT,
+                    'memory_records.text must not be empty after trimming');
+            END;
+            )SQL"
         }
     };
     return migrations;

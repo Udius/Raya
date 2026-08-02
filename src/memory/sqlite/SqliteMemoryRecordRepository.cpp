@@ -12,12 +12,34 @@ SqliteMemoryRecordRepository::SqliteMemoryRecordRepository(Database& db)
 
 MemoryResult<void> SqliteMemoryRecordRepository::save(const MemoryRecord& record) {
     sqlite3_stmt* raw = nullptr;
+    // Upsert: INSERT ... ON CONFLICT(id) DO UPDATE.
+    // Using UPSERT (not INSERT OR REPLACE) is critical: REPLACE would DELETE
+    // the existing row and INSERT a new one, which under ON DELETE CASCADE
+    // wipes all child rows (links, evidence, entity-links). UPSERT performs
+    // an in-place UPDATE of the conflicting row, preserving children.
+    //
+    // created_at is intentionally NOT in the DO UPDATE SET: it is immutable
+    // per the domain model and must keep its original value.
     const char* sql =
-        "INSERT OR REPLACE INTO memory_records "
+        "INSERT INTO memory_records "
         "(id, kind, origin, status, text, confidence, importance, sensitivity, "
         " created_at, updated_at, temporal_start, temporal_end, "
         " temporal_precision, attributes_json, schema_version) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);";
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+        "ON CONFLICT(id) DO UPDATE SET "
+        " kind = excluded.kind,"
+        " origin = excluded.origin,"
+        " status = excluded.status,"
+        " text = excluded.text,"
+        " confidence = excluded.confidence,"
+        " importance = excluded.importance,"
+        " sensitivity = excluded.sensitivity,"
+        " updated_at = excluded.updated_at,"
+        " temporal_start = excluded.temporal_start,"
+        " temporal_end = excluded.temporal_end,"
+        " temporal_precision = excluded.temporal_precision,"
+        " attributes_json = excluded.attributes_json,"
+        " schema_version = excluded.schema_version;";
 
     int rc = sqlite3_prepare_v2(db_.raw(), sql, -1, &raw, nullptr);
     if (rc != SQLITE_OK) {
@@ -160,6 +182,13 @@ std::optional<MemoryRecord> SqliteMemoryRecordRepository::readRecord(sqlite3_stm
     const unsigned char* textPtr = sqlite3_column_text(stmt, 4);
     if (!textPtr) return std::nullopt;
     std::string text(reinterpret_cast<const char*>(textPtr));
+
+    // Domain invariant: text must not be empty. Defensively reject any
+    // corrupted/empty text read from the database rather than returning a
+    // record that violates the invariant.
+    if (text.empty()) {
+        return std::nullopt;
+    }
 
     float confidence = static_cast<float>(sqlite3_column_double(stmt, 5));
     float importance = static_cast<float>(sqlite3_column_double(stmt, 6));

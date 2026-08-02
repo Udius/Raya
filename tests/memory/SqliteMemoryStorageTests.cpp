@@ -8,6 +8,7 @@
 #include "core/memory/sqlite/SqliteMemoryEntityLinkRepository.h"
 #include "core/memory/sqlite/SqliteMemoryLinkRepository.h"
 #include "core/memory/sqlite/SqliteConverters.h"
+#include "core/memory/sqlite/SqliteStatement.h"
 
 #include <gtest/gtest.h>
 
@@ -229,7 +230,7 @@ TEST_F(SqliteMemoryStorageTest, UpdateStatusNotFound) {
 }
 
 // ---------------------------------------------------------------------------
-// 9. Duplicate handling (INSERT OR REPLACE = idempotent on PK)
+// 9. Duplicate handling (upsert = idempotent on PK, preserves children)
 // ---------------------------------------------------------------------------
 TEST_F(SqliteMemoryStorageTest, SaveDuplicateReplacesRecord) {
     auto db = openFileDb();
@@ -245,6 +246,197 @@ TEST_F(SqliteMemoryStorageTest, SaveDuplicateReplacesRecord) {
     ASSERT_TRUE(foundRes.ok());
     ASSERT_TRUE(foundRes.value().has_value());
     EXPECT_EQ(foundRes.value()->text(), "Second version");
+}
+
+// ---------------------------------------------------------------------------
+// 9b. Re-saving a record preserves child rows (links, evidence, entity-links).
+//     Regression test for the INSERT OR REPLACE cascade-delete bug: REPLACE
+//     would delete the parent row and cascade-delete all children. The upsert
+//     (INSERT ... ON CONFLICT DO UPDATE) performs an in-place UPDATE and keeps
+//     children intact.
+// ---------------------------------------------------------------------------
+TEST_F(SqliteMemoryStorageTest, ReSaveRecordPreservesChildren) {
+    auto db = openFileDb();
+    sql::SqliteMemoryRecordRepository recordRepo(db);
+    sql::SqliteMemoryEvidenceRepository evidenceRepo(db);
+    sql::SqliteMemoryEntityLinkRepository entityLinkRepo(db);
+    sql::SqliteMemoryLinkRepository linkRepo(db);
+
+    auto rec1 = makeRecord("rec-resave-1", "Original text");
+    auto rec2 = makeRecord("rec-resave-2");
+    ASSERT_TRUE(recordRepo.save(rec1).ok());
+    ASSERT_TRUE(recordRepo.save(rec2).ok());
+
+    // Add evidence to rec1.
+    auto now = std::chrono::system_clock::now();
+    mem::MemoryEvidence evi{
+        mem::EvidenceId("evi-resave-1"), mem::MemoryId("rec-resave-1"),
+        mem::EvidenceType::Message, mem::ExternalRef("src-1"),
+        std::optional<std::string>{"excerpt"}, now};
+    ASSERT_TRUE(evidenceRepo.save(evi).ok());
+
+    // Add entity link to rec1.
+    mem::MemoryEntityLink entLink{
+        mem::MemoryId("rec-resave-1"), mem::EntityId("ent-resave-1"),
+        mem::EntityRole::Subject};
+    ASSERT_TRUE(entityLinkRepo.save(entLink).ok());
+
+    // Add outgoing memory link from rec1 to rec2.
+    auto linkRes = mem::MemoryLink::create(
+        mem::MemoryId("rec-resave-1"), mem::MemoryId("rec-resave-2"),
+        mem::MemoryLinkType::Supports);
+    ASSERT_TRUE(linkRes.ok());
+    ASSERT_TRUE(linkRepo.save(linkRes.value()).ok());
+
+    // Re-save rec1 with updated text (upsert).
+    auto rec1Updated = makeRecord("rec-resave-1", "Updated text");
+    auto saveRes = recordRepo.save(rec1Updated);
+    ASSERT_TRUE(saveRes.ok()) << saveRes.error().message;
+
+    // Verify text was updated.
+    auto foundRes = recordRepo.findById(mem::MemoryId("rec-resave-1"));
+    ASSERT_TRUE(foundRes.ok());
+    ASSERT_TRUE(foundRes.value().has_value());
+    EXPECT_EQ(foundRes.value()->text(), "Updated text");
+
+    // Verify all children survived the re-save.
+    auto eviRes = evidenceRepo.findByMemoryId(mem::MemoryId("rec-resave-1"));
+    ASSERT_TRUE(eviRes.ok());
+    ASSERT_EQ(eviRes.value().size(), 1u)
+        << "evidence must survive record re-save (upsert, not REPLACE)";
+
+    auto entRes = entityLinkRepo.findByMemoryId(mem::MemoryId("rec-resave-1"));
+    ASSERT_TRUE(entRes.ok());
+    ASSERT_EQ(entRes.value().size(), 1u)
+        << "entity links must survive record re-save";
+
+    auto outRes = linkRepo.findOutgoing(mem::MemoryId("rec-resave-1"));
+    ASSERT_TRUE(outRes.ok());
+    ASSERT_EQ(outRes.value().size(), 1u)
+        << "memory links must survive record re-save";
+}
+
+// ---------------------------------------------------------------------------
+// 9c. Re-saving a record preserves created_at (immutable field).
+// ---------------------------------------------------------------------------
+TEST_F(SqliteMemoryStorageTest, ReSaveRecordPreservesCreatedAt) {
+    auto db = openFileDb();
+    sql::SqliteMemoryRecordRepository repo(db);
+
+    auto original = makeRecord("rec-created-1", "First");
+    ASSERT_TRUE(repo.save(original).ok());
+
+    // Re-save with a record that has a different createdAt.
+    auto later = std::chrono::system_clock::now() + std::chrono::hours(1);
+    auto res = mem::MemoryRecord::create(
+        mem::MemoryId("rec-created-1"), mem::MemoryKind::Fact,
+        mem::MemoryOrigin::UserStatement, "Second",
+        0.5f, 0.5f, mem::Sensitivity::Ordinary,
+        later, later, std::nullopt, "{}", 1);
+    ASSERT_TRUE(res.ok());
+    ASSERT_TRUE(repo.save(res.value()).ok());
+
+    auto foundRes = repo.findById(mem::MemoryId("rec-created-1"));
+    ASSERT_TRUE(foundRes.ok());
+    ASSERT_TRUE(foundRes.value().has_value());
+    // created_at must be the original (not the later value), accounting for
+    // millisecond precision loss during DB round-trip.
+    auto origMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        original.createdAt().time_since_epoch()).count();
+    auto laterMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        later.time_since_epoch()).count();
+    auto foundMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        foundRes.value()->createdAt().time_since_epoch()).count();
+    ASSERT_NE(laterMs, origMs)
+        << "test setup: later must differ from original";
+    EXPECT_EQ(foundMs, origMs)
+        << "created_at must be preserved from the original save";
+    EXPECT_NE(foundMs, laterMs)
+        << "created_at must not be updated to the later value";
+    EXPECT_EQ(foundRes.value()->text(), "Second");
+}
+
+// ---------------------------------------------------------------------------
+// 4b. DB-level enforcement: empty/whitespace-only text is rejected by trigger
+//     (migration 002).
+// ---------------------------------------------------------------------------
+TEST_F(SqliteMemoryStorageTest, DbRejectsEmptyTextRecord) {
+    auto db = openFileDb();
+
+    // Empty string must be rejected by the trigger.
+    auto errEmpty = db.exec(
+        "INSERT INTO memory_records "
+        "(id, kind, origin, status, text, confidence, importance, sensitivity, "
+        " created_at, updated_at, attributes_json, schema_version) "
+        "VALUES ('rec-empty-trig-1', 'Fact', 'UserStatement', 'Active', '', "
+        "0.5, 0.5, 'Ordinary', 0, 0, '{}', 1);");
+    EXPECT_FALSE(errEmpty.empty())
+        << "trigger should reject empty text, got: " << errEmpty;
+
+    // Whitespace-only string must also be rejected by the trigger.
+    auto errWs = db.exec(
+        "INSERT INTO memory_records "
+        "(id, kind, origin, status, text, confidence, importance, sensitivity, "
+        " created_at, updated_at, attributes_json, schema_version) "
+        "VALUES ('rec-empty-trig-2', 'Fact', 'UserStatement', 'Active', '   ', "
+        "0.5, 0.5, 'Ordinary', 0, 0, '{}', 1);");
+    EXPECT_FALSE(errWs.empty())
+        << "trigger should reject whitespace-only text, got: " << errWs;
+}
+
+// ---------------------------------------------------------------------------
+// 4c. Defensive readRecord check: a row with empty text (e.g. legacy data
+//     inserted before the trigger existed) is NOT restored as a corrupted
+//     MemoryRecord. findById returns RepositoryFailure instead.
+// ---------------------------------------------------------------------------
+TEST_F(SqliteMemoryStorageTest, EmptyTextRecordNotRestored) {
+    auto db = openFileDb();
+    sql::SqliteMemoryRecordRepository repo(db);
+
+    // Simulate legacy/corrupted data by disabling the trigger.
+    auto dropErr = db.exec("DROP TRIGGER trg_memory_records_text_not_empty;");
+    ASSERT_TRUE(dropErr.empty()) << dropErr;
+
+    auto insertErr = db.exec(
+        "INSERT INTO memory_records "
+        "(id, kind, origin, status, text, confidence, importance, sensitivity, "
+        " created_at, updated_at, attributes_json, schema_version) "
+        "VALUES ('rec-empty-legacy-1', 'Fact', 'UserStatement', 'Active', '', "
+        "0.5, 0.5, 'Ordinary', 0, 0, '{}', 1);");
+    ASSERT_TRUE(insertErr.empty()) << insertErr;
+
+    // findById must NOT return a corrupted object.
+    auto foundRes = repo.findById(mem::MemoryId("rec-empty-legacy-1"));
+    ASSERT_FALSE(foundRes.ok());
+    EXPECT_EQ(foundRes.error().code, mem::MemoryErrorCode::RepositoryFailure);
+}
+
+// ---------------------------------------------------------------------------
+// 2b. Both migrations (001 and 002) are applied and recorded.
+// ---------------------------------------------------------------------------
+TEST_F(SqliteMemoryStorageTest, AllMigrationsApplied) {
+    auto db = openFileDb();
+
+    // Check schema_migrations has both versions.
+    sqlite3_stmt* raw = nullptr;
+    int rc = sqlite3_prepare_v2(db.raw(),
+        "SELECT version FROM schema_migrations ORDER BY version ASC;",
+        -1, &raw, nullptr);
+    ASSERT_EQ(rc, SQLITE_OK);
+    sql::Statement stmt(raw);
+
+    std::vector<int> versions;
+    while (sqlite3_step(stmt.raw()) == SQLITE_ROW) {
+        versions.push_back(sqlite3_column_int(stmt.raw(), 0));
+    }
+    ASSERT_EQ(versions.size(), 2u);
+    EXPECT_EQ(versions[0], 1);
+    EXPECT_EQ(versions[1], 2);
+
+    // Re-running migrations must be a no-op.
+    auto result = sql::runMigrations(db);
+    EXPECT_TRUE(result.ok) << result.errorMessage;
+    EXPECT_EQ(result.appliedVersion, 2);
 }
 
 // ---------------------------------------------------------------------------

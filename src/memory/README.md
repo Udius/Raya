@@ -167,6 +167,12 @@ PRIMARY KEY: `(memory_id, entity_id, role)`.
 5. Повторный запуск безопасен — применённые миграции пропускаются.
 6. Если версия базы новее поддерживаемой — открытие завершается с ошибкой.
 7. Миграции хранятся как SQL-строки в `Migrations.cpp` (не зависят от рабочей директории).
+8. Migration 001 создаёт начальную схему.
+9. Migration 002 добавляет триггер `trg_memory_records_text_not_empty`,
+   запрещающий запись пустого (или состоящего только из пробелов) `text`.
+   SQLite не умеет `ALTER TABLE ADD CHECK`, поэтому используется
+   `BEFORE INSERT` триггер; он также срабатывает для UPSERT
+   (`INSERT ... ON CONFLICT DO UPDATE`).
 
 ### Способ создания репозиториев
 
@@ -206,8 +212,13 @@ ctest -R memory_storage_tests --output-on-failure
 - Нет FTS, embeddings, retrieval.
 - Не подключён к `AgentMainLoop` или `main.cpp`.
 - Нет удаления записей через интерфейс репозитория (только cascade через SQL).
-- `save()` использует `INSERT OR REPLACE` — повторное сохранение с тем же PK
-  заменяет запись (идемпотентно для доменного слоя).
+- `save()` использует UPSERT (`INSERT ... ON CONFLICT(id) DO UPDATE`) —
+  повторное сохранение с тем же PK выполняет in-place UPDATE, не удаляя
+  каскадно дочерние связи (links, evidence, entity-links). `created_at`
+  намеренно исключён из update-set (иммутабелен).
+- Триггер (migration 002) запрещает запись пустого `text` на уровне БД.
+- `readRecord` защитно отклоняет строки с пустым `text` (возвращает
+  `RepositoryFailure`), чтобы не восстанавливать некорректный объект.
 
 ## Что намеренно не реализовано
 
