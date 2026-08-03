@@ -12,6 +12,8 @@
 #include "core/SelfModelManager.h"
 #include "EmbeddingClient.h"
 
+#include "core/memory/sqlite/MemoryStorage.h"
+
 #include <csignal>
 #include <atomic>
 #include <iostream>
@@ -84,6 +86,18 @@ int main() {
         logger = std::make_shared<common::ConsoleLogger>(
             common::ConsoleLogger::fromString(cfg.logging.level)
         );
+
+        // ---- Memory storage composition root ----
+        logger->info("Initializing Memory storage at " + cfg.memory.db_path + "...");
+        auto memoryStorageRes = memory::sqlite::MemoryStorage::open(cfg.memory.db_path);
+        if (!memoryStorageRes.ok()) {
+            logger->error("Failed to initialize Memory storage: "
+                          + memoryStorageRes.error().message);
+            return 1;
+        }
+        auto& memoryFacade = memoryStorageRes.value()->facade();
+        (void)memoryFacade; // available for future integration
+        logger->info("Memory storage initialized successfully.");
 
         auto outputLevel = common::UserOutput::fromString(cfg.output.level);
         auto userOutput = std::make_shared<common::UserOutput>(outputLevel);

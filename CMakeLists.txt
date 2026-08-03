@@ -105,8 +105,10 @@ add_library(memory
     src/memory/MemoryRecord.cpp
     src/memory/MemoryFacade.cpp
     src/memory/sqlite/SqliteDatabase.cpp
+    src/memory/sqlite/Transaction.cpp
     src/memory/sqlite/MigrationRunner.cpp
     src/memory/sqlite/Migrations.cpp
+    src/memory/sqlite/MemoryStorage.cpp
     src/memory/sqlite/SqliteMemoryRecordRepository.cpp
     src/memory/sqlite/SqliteMemoryEvidenceRepository.cpp
     src/memory/sqlite/SqliteMemoryEntityLinkRepository.cpp
@@ -125,6 +127,7 @@ target_include_directories(ai_agent PRIVATE include src ${TDLIB_INCLUDE_DIR})
 target_link_libraries(ai_agent
     core
     telegram
+    memory
     config
     ${TDLIB_STATIC_LIBS}
     ${OPENSSL_LIBRARIES}
@@ -185,3 +188,20 @@ target_link_libraries(memory_storage_tests
     GTest::gtest_main
 )
 add_test(NAME memory_storage_tests COMMAND memory_storage_tests)
+
+# ------------------------------------------------------------------
+# 8. Memory integration tests
+# ------------------------------------------------------------------
+add_executable(memory_integration_tests
+    tests/memory/MemoryStorageIntegrationTests.cpp
+)
+target_include_directories(memory_integration_tests PRIVATE include)
+target_link_libraries(memory_integration_tests
+    memory
+    GTest::gtest
+    GTest::gtest_main
+)
+target_compile_definitions(memory_integration_tests PRIVATE
+    MEMORY_PROJECT_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+)
+add_test(NAME memory_integration_tests COMMAND memory_integration_tests)

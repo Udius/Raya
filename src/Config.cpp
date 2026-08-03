@@ -60,6 +60,10 @@ static toml::value createDefaultConfig() {
         {"llm_summary_model", "meta-llama/llama-4-maverick"}
     });
 
+    config["memory"] = toml::value(toml::table{
+        {"db_path", "./data/memory.db"}
+    });
+
     return toml::value(std::move(config));
 }
 
@@ -132,6 +136,14 @@ Config load(const std::string& path) {
                 toml::get<bool>(rag.at("use_llm_for_summary")) : true;
             cfg.rag.llm_summary_model = rag.contains("llm_summary_model") ?
                 toml::get<std::string>(rag.at("llm_summary_model")) : "meta-llama/llama-4-maverick";
+        }
+        // Загрузка Memory (опциональная секция, есть default)
+        cfg.memory.db_path = "./data/memory.db";
+        if (data.contains("memory")) {
+            const auto& mem = data.at("memory");
+            if (mem.contains("db_path")) {
+                cfg.memory.db_path = toml::get<std::string>(mem.at("db_path"));
+            }
         }
     } catch (const std::out_of_range& e) {
         std::cerr << "[Config] Missing required field: " << e.what() << "\n";

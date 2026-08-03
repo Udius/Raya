@@ -58,6 +58,11 @@ struct RagConfig {
     double      chunk_overlap_ratio = 0.15;   // Перекрытие между чанками (15%)
 };
 
+struct MemoryConfig {
+    // Путь к файлу SQLite-базы Memory. Директория создаётся автоматически.
+    std::string db_path = "./data/memory.db";
+};
+
 struct Config {
     TelegramConfig telegram;
     AuthConfig auth;
@@ -68,6 +73,7 @@ struct Config {
     OutputConfig output;
     FeaturesConfig features;
     RagConfig rag;
+    MemoryConfig memory;
 };
 
 /// Загружает конфигурацию из файла config.toml.
