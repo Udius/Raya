@@ -3,7 +3,6 @@
 #include "event/PriorityResolver.h"
 #include "core/AgentMainLoop.h"
 #include "core/LLMMessageHandler.h"
-#include "core/RAGMemory.h"
 #include "core/BuiltInTools.h"
 #include "core/AuthFlow.h"
 #include "TelegramClient.h"
@@ -161,33 +160,13 @@ int main() {
             logger->warn("Embedding client not configured, self-model will not use embeddings");
         }
 
-        // --- Создание RAG-памяти ---
-        auto ragMemory = std::make_shared<core::RAGMemory>(
-            "../data/rag/",
-            embeddingClient,
-            logger,
-            userOutput,
-            cfg.rag
-        );
-        ragMemory->load();
-        logger->info("RAGMemory initialized, loaded " + std::to_string(ragMemory->size()) + " memory blocks");
-
-        // --- Подключение LLM-клиента для консолидации (суммаризации) ---
-        auto llmClientForRag = std::make_shared<OpenAIChatImpl>(
-            IOpenAIChat::Endpoint{cfg.llm.endpoint, cfg.llm.api_key},
-            cfg.rag.llm_summary_model,
-            logger
-        );
-        ragMemory->set_llm_client(llmClientForRag);
-        // --- Конец RAG ---
-
         // Создание обработчика с инструментами
         auto handler = std::make_shared<core::LLMMessageHandler>(
             openAI, logger, systemPrompt, cfg.llm.max_history_tokens,
             toolRegistry, userOutput, selfModel,
             cfg.self_model.update_after_n_responses,
             cfg.features.rebuild_intent_cache,
-            ragMemory, client
+            client
         );
 
         // Подключаем embeddingClient к WorkingMemory

@@ -6,7 +6,7 @@
 #include "common/UserOutput.h"
 #include "core/SelfModelManager.h"
 #include "core/WorkingMemory.h"
-#include "core/RAGMemory.h"
+
 #include "core/ToolRegistry.h"
 
 #include <memory>
@@ -31,7 +31,6 @@ public:
         std::shared_ptr<SelfModelManager> selfModel = nullptr,
         int updateAfterNResponses = 5,
         bool rebuildIntentCache = false,
-        std::shared_ptr<core::RAGMemory> ragMemory = nullptr,
         std::shared_ptr<telegram::ITelegramClient> telegramClient = nullptr
     );
     std::string handle(const event::Event& event) override;
@@ -100,9 +99,6 @@ private:
 
     // Рабочая память (вынесена в отдельный класс)
     std::shared_ptr<WorkingMemory> workingMemory_;
-
-    // Долговременная RAG-память
-    std::shared_ptr<core::RAGMemory> ragMemory_;
 
     // Telegram-клиент (через интерфейс)
     std::shared_ptr<telegram::ITelegramClient> client_;

@@ -1,6 +1,5 @@
 // src/LLMMessageHandler.cpp
 #include "core/LLMMessageHandler.h"
-#include "core/RAGMemory.h"
 #include "event/Event.h"
 #include "telegram/ITelegramClient.h"
 
@@ -28,7 +27,6 @@ LLMMessageHandler::LLMMessageHandler(
     std::shared_ptr<SelfModelManager> selfModel,
     int updateAfterNResponses,
     bool rebuildIntentCache,
-    std::shared_ptr<core::RAGMemory> ragMemory,
     std::shared_ptr<telegram::ITelegramClient> client)
     : openAI_(std::move(openAI))
     , logger_(std::move(logger))
@@ -40,7 +38,6 @@ LLMMessageHandler::LLMMessageHandler(
     , selfModel_(std::move(selfModel))
     , updateAfterNResponses_(updateAfterNResponses)
     , workingMemory_(std::make_shared<WorkingMemory>(historyDir_, logger_))
-    , ragMemory_(std::move(ragMemory))
     , client_(std::move(client)) {
 
     std::filesystem::create_directories(historyDir_);
@@ -67,7 +64,6 @@ std::optional<LLMMessageHandler::ExtractedMessage> LLMMessageHandler::extractMes
         return std::nullopt;
     }
     logger_->info("LLM request from chat " + std::to_string(msg->chatId) + ": " + msg->text);
-    logger_->info("[RAGMemory] handler ragMemory_ alive=" + std::to_string(ragMemory_.use_count() > 0));
 
     if (userOutput_) {
         userOutput_->onMessageReceived(msg->text, msg->chatId);
@@ -77,19 +73,11 @@ std::optional<LLMMessageHandler::ExtractedMessage> LLMMessageHandler::extractMes
     return ExtractedMessage{msg->chatId, msg->text};
 }
 
-// Обработка команды /consolidate (возвращает ответ пользователю)
+// Обработка команды /consolidate
 std::string LLMMessageHandler::handleConsolidationCommand(int64_t chatId) {
-    if (ragMemory_) {
-        logger_->info("RAGMemory: Manual consolidation requested by chat " + std::to_string(chatId));
-        ragMemory_->consolidate_now();
-        std::string response = "Запущена консолидация памяти...";
-        if (userOutput_) userOutput_->onReplySent(response);
-        return response;
-    } else {
-        std::string response = "RAG-память не инициализирована.";
-        if (userOutput_) userOutput_->onReplySent(response);
-        return response;
-    }
+    std::string response = "RAG-память не инициализирована.";
+    if (userOutput_) userOutput_->onReplySent(response);
+    return response;
 }
 
 // Подготовка к диалогу: обновление рабочей памяти, добавление сообщения пользователя в историю
@@ -117,31 +105,6 @@ std::string LLMMessageHandler::buildSystemPrompt(int64_t chatId, const std::stri
     logger_->debug("[LLM] Chat " + std::to_string(chatId) + " system prompt size: " +
                    std::to_string(sysPrompt.size()) + " chars, tokens: ~" +
                    std::to_string(sysPrompt.size() / 3));
-
-    // Добавление релевантных блоков из долговременной памяти
-    if (ragMemory_) {
-        core::RetrieveParams params;
-        params.chatId = chatId;
-        params.topK = 4;
-        auto relevantBlocks = ragMemory_->retrieve(userText, params);
-        if (!relevantBlocks.empty()) {
-            std::string ragContext = "\n\n--- Контекст из долговременной памяти ---\n";
-            for (const auto& block : relevantBlocks) {
-                auto tp = std::chrono::system_clock::time_point(std::chrono::seconds(block.timestamp));
-                std::time_t tt = std::chrono::system_clock::to_time_t(tp);
-                char buffer[80];
-                std::strftime(buffer, sizeof(buffer), "%Y-%m-%d %H:%M:%S", std::localtime(&tt));
-                std::string date_str(buffer);
-
-                ragContext += "[ID:" + std::to_string(block.id) + "; ChatId: " + std::to_string(chatId) + "; Дата и время разговора: " + date_str + "] " + block.text + "\n";
-            }
-            ragContext += "--- Конец контекста ---\n";
-            sysPrompt += ragContext;
-            logger_->debug("[RAGMemory] Retrieved " + std::to_string(relevantBlocks.size()) +
-                           " relevant blocks for chat " + std::to_string(chatId));
-            userOutput_->printGrey("[RAGMemory] Raya remembered:" + ragContext, userOutput_->fromString("deep"));
-        }
-    }
     return sysPrompt;
 }
 
@@ -213,20 +176,6 @@ std::string LLMMessageHandler::processFinalAnswer(int64_t chatId,
     // Обновление полей диалога
     workingMemory_->update_on_agent_response(chatId, answer, userText);
 
-    // Сохранение в RAG
-    if (ragMemory_) {
-        logger_->info("[RAGMemory] Saving conversation block for chat " + std::to_string(chatId));
-        std::string combined = "[USER-" + std::to_string(chatId) + "]: " + userText + "\n\n[AGENT]: " + answer;
-        core::MemoryBlock block;
-        block.text = combined;
-        block.chatId = chatId;
-        block.tags = {"conversation", "current_topic"};
-        block.importance = 0.8;
-        block.timestamp = std::chrono::duration_cast<std::chrono::seconds>(
-            std::chrono::system_clock::now().time_since_epoch()).count();
-        ragMemory_->store(block);
-    }
-
     // Проверка обновления само-модели
     if (selfModel_ && updateAfterNResponses_ > 0) {
         responseCount_++;
@@ -257,19 +206,6 @@ std::string LLMMessageHandler::handleMaxIterationsExceeded(int64_t chatId,
     if (userOutput_) {
         userOutput_->onThinkingError("Max tool iterations exceeded");
         userOutput_->onReplySent(errorMsg);
-    }
-
-    // Сохраняем ошибочный путь в RAG
-    if (ragMemory_) {
-        std::string combined = "[USER]: " + userText + "\n\n[AGENT]: " + errorMsg;
-        core::MemoryBlock block;
-        block.text = combined;
-        block.chatId = chatId;
-        block.tags = {"conversation", "error_path"};
-        block.importance = 0.5;
-        block.timestamp = std::chrono::duration_cast<std::chrono::seconds>(
-            std::chrono::system_clock::now().time_since_epoch()).count();
-        ragMemory_->store(block);
     }
 
     // Сохраняем рабочую память даже при ошибке

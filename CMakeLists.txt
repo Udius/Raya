@@ -90,7 +90,6 @@ target_include_directories(core PUBLIC include)
 target_link_libraries(core
     telegram
     config
-    rag_memory 
     ${CURL_LIBRARIES}
 )
 
@@ -115,21 +114,6 @@ add_library(memory
 )
 target_include_directories(memory PUBLIC include)
 target_link_libraries(memory PRIVATE SQLite::SQLite3)
-
-add_library(rag_memory
-    src/RAGMemory.cpp
-    src/EmbeddingClient.cpp
-)
-target_include_directories(rag_memory PUBLIC include)
-target_link_libraries(rag_memory
-    config
-    faiss
-    OpenMP::OpenMP_CXX
-    ${OPENSSL_LIBRARIES}
-    ${ZLIB_LIBRARIES}
-    ${CURL_LIBRARIES}
-    pthread
-)
 
 # ------------------------------------------------------------------
 # 5. Исполняемый файл приложения
