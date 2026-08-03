@@ -21,7 +21,8 @@ public:
     MemoryFacade(IMemoryRecordRepository& recordRepository,
                  IMemoryEvidenceRepository& evidenceRepository,
                  IMemoryEntityLinkRepository& entityLinkRepository,
-                 IMemoryLinkRepository& linkRepository);
+                 IMemoryLinkRepository& linkRepository,
+                 TransactionRunner transactionRunner);
 
     MemoryResult<void> createMemory(MemoryRecord record);
 
@@ -46,6 +47,7 @@ private:
     IMemoryEvidenceRepository& evidenceRepository_;
     IMemoryEntityLinkRepository& entityLinkRepository_;
     IMemoryLinkRepository& linkRepository_;
+    TransactionRunner transactionRunner_;
 };
 
 } // namespace memory

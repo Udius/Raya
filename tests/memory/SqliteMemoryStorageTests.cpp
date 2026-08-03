@@ -412,7 +412,43 @@ TEST_F(SqliteMemoryStorageTest, EmptyTextRecordNotRestored) {
 }
 
 // ---------------------------------------------------------------------------
-// 2b. Both migrations (001 and 002) are applied and recorded.
+// 4d. Defensive readRecord check: whitespace-only text is also rejected.
+// ---------------------------------------------------------------------------
+TEST_F(SqliteMemoryStorageTest, WhitespaceOnlyTextNotRestored) {
+    auto db = openFileDb();
+    sql::SqliteMemoryRecordRepository repo(db);
+
+    // Disable the trigger to insert whitespace-only text.
+    auto dropErr = db.exec("DROP TRIGGER trg_memory_records_text_not_empty;");
+    ASSERT_TRUE(dropErr.empty()) << dropErr;
+
+    auto insertErr = db.exec(
+        "INSERT INTO memory_records "
+        "(id, kind, origin, status, text, confidence, importance, sensitivity, "
+        " created_at, updated_at, attributes_json, schema_version) "
+        "VALUES ('rec-ws-legacy-1', 'Fact', 'UserStatement', 'Active', '   ', "
+        "0.5, 0.5, 'Ordinary', 0, 0, '{}', 1);");
+    ASSERT_TRUE(insertErr.empty()) << insertErr;
+
+    // findById must NOT return a corrupted object for whitespace-only text.
+    auto foundRes = repo.findById(mem::MemoryId("rec-ws-legacy-1"));
+    ASSERT_FALSE(foundRes.ok());
+    EXPECT_EQ(foundRes.error().code, mem::MemoryErrorCode::RepositoryFailure);
+
+    // Also test with tabs and newlines.
+    insertErr = db.exec(
+        "INSERT INTO memory_records "
+        "(id, kind, origin, status, text, confidence, importance, sensitivity, "
+        " created_at, updated_at, attributes_json, schema_version) "
+        "VALUES ('rec-ws-legacy-2', 'Fact', 'UserStatement', 'Active', ' 	\n ', "
+        "0.5, 0.5, 'Ordinary', 0, 0, '{}', 1);");
+    ASSERT_TRUE(insertErr.empty()) << insertErr;
+
+    auto foundRes2 = repo.findById(mem::MemoryId("rec-ws-legacy-2"));
+    ASSERT_FALSE(foundRes2.ok());
+    EXPECT_EQ(foundRes2.error().code, mem::MemoryErrorCode::RepositoryFailure);
+}
+
 // ---------------------------------------------------------------------------
 TEST_F(SqliteMemoryStorageTest, AllMigrationsApplied) {
     auto db = openFileDb();
@@ -429,14 +465,15 @@ TEST_F(SqliteMemoryStorageTest, AllMigrationsApplied) {
     while (sqlite3_step(stmt.raw()) == SQLITE_ROW) {
         versions.push_back(sqlite3_column_int(stmt.raw(), 0));
     }
-    ASSERT_EQ(versions.size(), 2u);
+    ASSERT_EQ(versions.size(), 3u);
     EXPECT_EQ(versions[0], 1);
     EXPECT_EQ(versions[1], 2);
+    EXPECT_EQ(versions[2], 3);
 
     // Re-running migrations must be a no-op.
     auto result = sql::runMigrations(db);
     EXPECT_TRUE(result.ok) << result.errorMessage;
-    EXPECT_EQ(result.appliedVersion, 2);
+    EXPECT_EQ(result.appliedVersion, 3);
 }
 
 // ---------------------------------------------------------------------------

@@ -88,6 +88,16 @@ int main() {
         );
 
         // ---- Memory storage composition root ----
+        // MemoryStorage owns Database, repositories, facade, and retriever.
+        // LLMMessageHandler receives IMemoryRetriever& (non-owning reference).
+        // This reference is valid for the lifetime of MemoryStorage, which
+        // lives until the end of main().
+        //
+        // When retrieval is disabled, a statically-allocated
+        // NullMemoryRetriever is used instead.
+        //
+        static memory::NullMemoryRetriever nullRetrieverInstance;
+
         logger->info("Initializing Memory storage at " + cfg.memory.db_path + "...");
         auto memoryStorageRes = memory::sqlite::MemoryStorage::open(cfg.memory.db_path);
         if (!memoryStorageRes.ok()) {
@@ -95,8 +105,23 @@ int main() {
                           + memoryStorageRes.error().message);
             return 1;
         }
-        auto& memoryFacade = memoryStorageRes.value()->facade();
+        auto& memoryStorage = *memoryStorageRes.value();
+        auto& memoryFacade = memoryStorage.facade();
         (void)memoryFacade; // available for future integration
+
+        // Select the retriever: from MemoryStorage or NullMemoryRetriever.
+        memory::IMemoryRetriever& retrieverRef = cfg.memory.retrieval.enabled
+            ? memoryStorage.retriever()
+            : static_cast<memory::IMemoryRetriever&>(nullRetrieverInstance);
+
+        if (cfg.memory.retrieval.enabled) {
+            logger->info("Memory retrieval enabled (max_results=" +
+                         std::to_string(cfg.memory.retrieval.max_results) +
+                         ", max_context_chars=" +
+                         std::to_string(cfg.memory.retrieval.max_context_chars) + ")");
+        } else {
+            logger->info("Memory retrieval disabled by configuration");
+        }
         logger->info("Memory storage initialized successfully.");
 
         auto outputLevel = common::UserOutput::fromString(cfg.output.level);
@@ -177,7 +202,11 @@ int main() {
         // Создание обработчика с инструментами
         auto handler = std::make_shared<core::LLMMessageHandler>(
             openAI, logger, systemPrompt, cfg.llm.max_history_tokens,
-            toolRegistry, userOutput, selfModel,
+            toolRegistry,
+            retrieverRef,
+            cfg.memory.retrieval.max_results,
+            cfg.memory.retrieval.max_context_chars,
+            userOutput, selfModel,
             cfg.self_model.update_after_n_responses,
             cfg.features.rebuild_intent_cache,
             client

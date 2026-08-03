@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -154,6 +155,7 @@ public:
     explicit operator bool() const noexcept { return ok(); }
 
     const T& value() const { return *value_; }
+    T& value() { return *value_; }
     const MemoryError& error() const { return *error_; }
 
 private:
@@ -177,5 +179,12 @@ private:
     std::optional<MemoryError> error_;
     bool ok_;
 };
+
+// ---------------------------------------------------------------------------
+// Transaction runner — injected into MemoryFacade for atomic composite ops.
+// ---------------------------------------------------------------------------
+
+using TransactionCallback = std::function<MemoryResult<void>()>;
+using TransactionRunner = std::function<MemoryResult<void>(TransactionCallback)>;
 
 } // namespace memory

@@ -90,6 +90,7 @@ target_include_directories(core PUBLIC include)
 target_link_libraries(core
     telegram
     config
+    memory
     ${CURL_LIBRARIES}
 )
 
@@ -113,6 +114,7 @@ add_library(memory
     src/memory/sqlite/SqliteMemoryEvidenceRepository.cpp
     src/memory/sqlite/SqliteMemoryEntityLinkRepository.cpp
     src/memory/sqlite/SqliteMemoryLinkRepository.cpp
+    src/memory/sqlite/SqliteMemoryRetriever.cpp
 )
 target_include_directories(memory PUBLIC include)
 target_link_libraries(memory PRIVATE SQLite::SQLite3)
@@ -205,3 +207,55 @@ target_compile_definitions(memory_integration_tests PRIVATE
     MEMORY_PROJECT_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
 )
 add_test(NAME memory_integration_tests COMMAND memory_integration_tests)
+
+# ------------------------------------------------------------------
+# 9. Memory retriever tests
+# ------------------------------------------------------------------
+add_executable(memory_retriever_tests
+    tests/memory/MemoryRetrieverTests.cpp
+)
+target_include_directories(memory_retriever_tests PRIVATE include)
+target_link_libraries(memory_retriever_tests
+    memory
+    SQLite::SQLite3
+    GTest::gtest
+    GTest::gtest_main
+)
+add_test(NAME memory_retriever_tests COMMAND memory_retriever_tests)
+
+# ------------------------------------------------------------------
+# 10. Memory LLM handler integration tests
+# ------------------------------------------------------------------
+add_executable(memory_llm_handler_tests
+    tests/memory/MemoryLLMHandlerTests.cpp
+)
+target_include_directories(memory_llm_handler_tests PRIVATE include)
+target_link_libraries(memory_llm_handler_tests
+    core
+    memory
+    GTest::gtest
+    GTest::gtest_main
+    ${CURL_LIBRARIES}
+)
+add_test(NAME memory_llm_handler_tests COMMAND memory_llm_handler_tests)
+
+# ------------------------------------------------------------------
+# 11. E2E CLI utility — memory database operations
+# ------------------------------------------------------------------
+# This is NOT a CTest target. It is a standalone operator's tool
+# for preparing a dedicated test database, adding records, and
+# performing read-only retrieval.
+#
+# Usage:
+#   ./memory_e2e init /tmp/e2e_test.db
+#   ./memory_e2e add /tmp/e2e_test.db "Пользователь предпочитает кофе латте" preference ordinary
+#   ./memory_e2e retrieve /tmp/e2e_test.db "Какой кофе я предпочитаю" 5
+#   ./memory_e2e count /tmp/e2e_test.db
+# ------------------------------------------------------------------
+add_executable(memory_e2e src/memory_e2e.cpp)
+target_include_directories(memory_e2e PRIVATE include)
+target_link_libraries(memory_e2e
+    memory
+    config
+    ${CURL_LIBRARIES}
+)

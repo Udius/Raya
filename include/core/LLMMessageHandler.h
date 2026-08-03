@@ -6,6 +6,7 @@
 #include "common/UserOutput.h"
 #include "core/SelfModelManager.h"
 #include "core/WorkingMemory.h"
+#include "core/memory/IMemoryRetriever.h"
 
 #include "core/ToolRegistry.h"
 
@@ -27,6 +28,9 @@ public:
         const std::string& systemPrompt,
         int maxHistoryTokens,
         std::shared_ptr<ToolRegistry> toolRegistry,
+        memory::IMemoryRetriever& memoryRetriever,
+        int memoryMaxResults = 5,
+        int memoryMaxContextChars = 4000,
         std::shared_ptr<common::UserOutput> userOutput = nullptr,
         std::shared_ptr<SelfModelManager> selfModel = nullptr,
         int updateAfterNResponses = 5,
@@ -45,6 +49,11 @@ public:
 
     // Доступ к WorkingMemory для подключения зависимостей
     std::shared_ptr<WorkingMemory> getWorkingMemory() const { return workingMemory_; }
+
+    // Public for testing — builds the Memory Context message without side effects.
+    std::string buildMemoryContextMessage(const std::string& userText);
+    void injectMemoryContext(std::vector<IOpenAIChat::Message>& history,
+                             const std::string& userText);
 
 private:
     // Вспомогательная структура для возврата из extractMessageData
@@ -102,6 +111,13 @@ private:
 
     // Telegram-клиент (через интерфейс)
     std::shared_ptr<telegram::ITelegramClient> client_;
+
+    // Read-only memory retriever — non-owning reference.
+    // Owned by MemoryStorage or a static NullMemoryRetriever.
+    // Valid for the entire lifetime of LLMMessageHandler.
+    memory::IMemoryRetriever& memoryRetriever_;
+    int memoryMaxResults_ = 0;
+    int memoryMaxContextChars_ = 0;
 
     static constexpr int MAX_TOOL_ITERATIONS = 5;
 };

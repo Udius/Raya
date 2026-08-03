@@ -197,28 +197,26 @@ memory::sqlite::SqliteMemoryLinkRepository       linkRepo(db);
 make -j$(nproc) memory
 
 # Сборка тестов
-make -j$(nproc) memory_storage_tests
+make -j$(nproc) memory_storage_tests memory_integration_tests
 
-# Запуск тестов
-ctest -R memory_storage_tests --output-on-failure
+# Запуск всех тестов памяти
+ctest -R memory --output-on-failure
 # или напрямую:
 ./memory_storage_tests
+./memory_integration_tests
 ```
 
-### Ограничения текущей версии
+### Характеристики текущей версии
 
-- `supersedeMemory()` не атомарна (нет транзакционного API в репозиториях).
+- `supersedeMemory()` **атомарна** — все три записи (replacement, link, updateStatus) выполняются в одной транзакции через `TransactionRunner`, внедрённый в фасад.
+- `readRecord()` защитно отклоняет строки с пустым или whitespace-only `text` (возвращает `RepositoryFailure`), чтобы не восстанавливать некорректный объект.
 - Нет потокобезопасности — требуется внешняя синхронизация для параллельного доступа.
 - Нет FTS, embeddings, retrieval.
-- Не подключён к `AgentMainLoop` или `main.cpp`.
+- Не подключён к `AgentMainLoop` или `LLMMessageHandler`.
 - Нет удаления записей через интерфейс репозитория (только cascade через SQL).
-- `save()` использует UPSERT (`INSERT ... ON CONFLICT(id) DO UPDATE`) —
-  повторное сохранение с тем же PK выполняет in-place UPDATE, не удаляя
-  каскадно дочерние связи (links, evidence, entity-links). `created_at`
-  намеренно исключён из update-set (иммутабелен).
-- Триггер (migration 002) запрещает запись пустого `text` на уровне БД.
-- `readRecord` защитно отклоняет строки с пустым `text` (возвращает
-  `RepositoryFailure`), чтобы не восстанавливать некорректный объект.
+- `save()` использует UPSERT (`INSERT ... ON CONFLICT(id) DO UPDATE`) — повторное сохранение с тем же PK выполняет in-place UPDATE, не удаляя каскадно дочерние связи (links, evidence, entity-links). `created_at` намеренно исключён из update-set (иммутабелен).
+- Триггер (migration 002) запрещает запись пустого `text` на уровне БД на этапе вставки, но не полагаться исключительно на него — `readRecord()` выполняет дополнительную defensive проверку.
+- `INSERT OR REPLACE` не используется для `memory_records` — только UPSERT, сохраняющий дочерние записи.
 
 ## Интеграция в приложение (этап 3)
 
@@ -231,14 +229,16 @@ ctest -R memory_storage_tests --output-on-failure
 db_path = "./data/memory.db"
 ```
 
-По умолчанию: `./data/memory.db`. Директория создаётся автоматически при открытии.
+По умолчанию: `./data/memory.db`. Относительный путь интерпретируется относительно
+текущей рабочей директории процесса (CWD). Директория создаётся автоматически при открытии.
 
 Неявный fallback на in-memory БД отсутствует — ошибка открытия или миграции
 прерывает запуск приложения с понятным сообщением.
+Сообщения об ошибках не содержат секреты, SQL-дампы или содержимое воспоминаний.
 
 ### Composition root
 
-Сборка стека Memory происходит в `main.cpp`:
+Сборка стека Memory происходит в `main.cpp` (строки 90–100):
 
 ```cpp
 auto memoryStorageRes = memory::sqlite::MemoryStorage::open(cfg.memory.db_path);
@@ -250,40 +250,82 @@ if (!memoryStorageRes.ok()) {
 auto& memoryFacade = memoryStorageRes.value()->facade();
 ```
 
-Порядок времени жизни (RAII):
-1. `Database` (соединение) — создаётся первым, уничтожается последним
-2. Четыре SQLite-репозитория — владеют ссылкой на `Database`
-3. `MemoryFacade` — владеет ссылками на репозитории
+**Порядок инициализации** внутри `MemoryStorage::open()`:
+1. Создание родительской директории, если необходимо.
+2. Открытие `Database` (SQLite-соединение) — применяются PRAGMA.
+3. Запуск `MigrationRunner` — все миграции применяются в порядке возрастания версий.
+4. Создание четырёх SQLite-репозиториев (получают ссылку на `Database`).
+5. Создание `MemoryFacade` (получает ссылки на репозитории и `TransactionRunner`).
 
-Все репозитории используют одно соединение. Транзакции, выданные через
-`database()`, покрывают все операции фасада.
+**Порядок времени жизни (RAII):**
+1. `Database` (соединение) — создаётся первым, уничтожается последним (`db_` — первый член класса).
+2. Четыре SQLite-репозитория — владеют ссылкой на `Database`.
+3. `MemoryFacade` — владеет ссылками на репозитории и `TransactionRunner`.
 
-### Транзакции
+Все репозитории используют одно соединение. Транзакции покрывают все операции фасада.
+База живёт дольше репозиториев, prepared statements и фасада.
 
-Реализован минимальный механизм выполнения callback внутри транзакции:
+### Транзакции и атомарность составных операций
 
-- **`Transaction`** — RAII-guard: BEGIN в конструкторе, COMMIT/ROLLBACK в деструкторе
+Реализован механизм выполнения callback внутри транзакции:
+
+- **`Transaction`** — RAII-guard: BEGIN в конструкторе, COMMIT/ROLLBACK в деструкторе.
 - **`runInTransaction(db, fn)`** — выполняет `fn()` внутри транзакции:
-  - `fn` не должна выбрасывать; она возвращает `MemoryResult<void>`
+  - `fn` возвращает `MemoryResult<void>`
   - При успехе → COMMIT
   - При ошибке → ROLLBACK, ошибка возвращается
   - При исключении → ROLLBACK через ~Transaction(), исключение пробрасывается
+- **`TransactionRunner`** (тип `std::function<MemoryResult<void>(TransactionCallback)>`) — внедряется в `MemoryFacade` при создании через `MemoryStorage`.
 
-Вложенные транзакции не поддерживаются. `supersedeMemory()` по-прежнему
-не атомарна (требует транзакцию на уровне фасада).
+**Атомарные операции фасада:**
+- `supersedeMemory()` — все три записи (save replacement, save link, updateStatus) выполняются в одной транзакции. Чтение и валидация — вне транзакции, запись — внутри.
+- `retractMemory()` и `archiveMemory()` — одиночные операции `updateStatus`, атомарны на уровне SQL.
+- `createMemory()`, `addEvidence()`, `linkEntity()`, `linkMemories()` — одиночные writes.
+
+Гарантии:
+- `BEGIN` до первого изменения.
+- `COMMIT` только после успешного завершения всей операции.
+- `ROLLBACK` при ошибке или исключении через RAII (деструктор `Transaction`).
+- После rollback соединение пригодно для дальнейшей работы.
+- Составные операции, выполняемые через `TransactionRunner`, не используют вложенные транзакции.
+- Исходная ошибка операции не заменяется ошибкой rollback.
+
+### Применяемые SQLite PRAGMA
+
+Настройки применяются централизованно в `Database::configurePragmas()` при открытии каждого соединения:
+
+- `PRAGMA foreign_keys = ON;` — контроль внешних ключей.
+- `PRAGMA busy_timeout = 5000;` — 5 секунд ожидания при блокировке.
+- `PRAGMA journal_mode = WAL;` — Write-Ahead Logging для файловых баз.
+
+PRAGMA не размазаны по репозиториям и не меняются без технической необходимости.
 
 ## Что намеренно не реализовано
 
 - Векторное хранилище и embeddings.
 - Retrieval и ранжирование.
 - LLM-вызовы и извлечение памяти из сообщений (extraction).
-- Атомарный `supersedeMemory()` (возможен через `runInTransaction`).
 - Потокобезопасность — требует внешней синхронизации.
+- Автоматическое сохранение диалогов как воспоминаний.
+- Автоматическое извлечение фактов из сообщений.
+
+## Текущее состояние интеграции с агентом
+
+Memory Storage **полностью инициализируется** в `main.cpp` как инфраструктура приложения,
+но **не подключён к обработке сообщений** и **не влияет на ответы Раи**:
+
+- Факты из диалога автоматически не извлекаются.
+- Сообщения автоматически не сохраняются как воспоминания.
+- Retrieval перед ответом не выполняется.
+- Воспоминания не добавляются в контекст LLM.
+- `MemoryFacade` не передан в `LLMMessageHandler`.
+- `EmbeddingClient` не связан с Memory Storage.
+- `LLMMessageHandler` не содержит ссылок на Memory Storage или SQLite-типы.
 
 ## Направление дальнейшего развития
 
 1. **Extraction** — извлечение воспоминаний из сообщений и взаимодействий.
-2. **Retrieval** — поиск, ранжирование и подготовка памяти для агента
-   (векторное хранилище, embeddings).
-3. **Атомарный `supersedeMemory()`** — обернуть в `runInTransaction`.
-4. **Интеграция с агентом** — подключение к `AgentMainLoop`/`LLMMessageHandler`.
+2. **Retrieval** — поиск, ранжирование и подготовка памяти для агента (векторное хранилище, embeddings).
+3. **Интеграция с агентом** — подключение к `AgentMainLoop`/`LLMMessageHandler`.
+4. **Автоматическое сохранение диалогов**.
+5. **Потокобезопасность** — внешняя синхронизация для параллельного доступа.

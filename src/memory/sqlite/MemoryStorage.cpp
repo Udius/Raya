@@ -1,6 +1,8 @@
 #include "core/memory/sqlite/MemoryStorage.h"
 
 #include "core/memory/sqlite/MigrationRunner.h"
+#include "core/memory/sqlite/SqliteMemoryRetriever.h"
+#include "core/memory/sqlite/Transaction.h"
 
 #include <filesystem>
 #include <system_error>
@@ -12,13 +14,15 @@ MemoryStorage::MemoryStorage(std::unique_ptr<Database> db,
                              std::unique_ptr<SqliteMemoryEvidenceRepository> evidenceRepo,
                              std::unique_ptr<SqliteMemoryEntityLinkRepository> entityLinkRepo,
                              std::unique_ptr<SqliteMemoryLinkRepository> linkRepo,
-                             std::unique_ptr<memory::MemoryFacade> facade)
+                             std::unique_ptr<memory::MemoryFacade> facade,
+                             std::unique_ptr<SqliteMemoryRetriever> retriever)
     : db_(std::move(db))
     , recordRepo_(std::move(recordRepo))
     , evidenceRepo_(std::move(evidenceRepo))
     , entityLinkRepo_(std::move(entityLinkRepo))
     , linkRepo_(std::move(linkRepo))
-    , facade_(std::move(facade)) {}
+    , facade_(std::move(facade))
+    , retriever_(std::move(retriever)) {}
 
 MemoryStorage::~MemoryStorage() = default;
 
@@ -75,12 +79,20 @@ MemoryStorage::open(const std::string& dbPath) {
     auto linkRepo = std::make_unique<SqliteMemoryLinkRepository>(*db);
 
     auto facade = std::make_unique<memory::MemoryFacade>(
-        *recordRepo, *evidenceRepo, *entityLinkRepo, *linkRepo);
+        *recordRepo, *evidenceRepo, *entityLinkRepo, *linkRepo,
+        // Transaction runner: все составные операции фасада выполняются
+        // в одной транзакции.
+        [db = db.get()](memory::TransactionCallback fn) {
+            return memory::sqlite::runInTransaction(*db, std::move(fn));
+        });
+
+    auto retriever = std::make_unique<SqliteMemoryRetriever>(*db);
 
     return std::unique_ptr<MemoryStorage>(
         new MemoryStorage(std::move(db), std::move(recordRepo),
                           std::move(evidenceRepo), std::move(entityLinkRepo),
-                          std::move(linkRepo), std::move(facade)));
+                          std::move(linkRepo), std::move(facade),
+                          std::move(retriever)));
 }
 
 } // namespace memory::sqlite

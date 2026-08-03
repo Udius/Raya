@@ -142,6 +142,64 @@ const std::vector<Migration>& registeredMigrations() {
                     'memory_records.text must not be empty after trimming');
             END;
             )SQL"
+        },
+        {
+            3,
+            "003_memory_records_fts5_index",
+            // ---------------------------------------------------------------
+            // Creates an FTS5 full-text search index over memory_records.text.
+            //
+            // Uses external content table (content='memory_records') so the
+            // FTS index does not duplicate data. The FTS table references
+            // memory_records via its internal rowid.
+            //
+            // Three triggers keep the index synchronized on INSERT, UPDATE,
+            // and DELETE. The 'delete' command uses old.rowid to identify
+            // the row to remove from the index.
+            //
+            // Existing rows are backfilled in the same migration.
+            //
+            // Tokenizer: unicode61 — supports Unicode text including Russian.
+            //
+            // Status filtering is done at query time by joining with
+            // memory_records, because the FTS index stores all records
+            // regardless of status.
+            // ---------------------------------------------------------------
+            R"SQL(
+            CREATE VIRTUAL TABLE IF NOT EXISTS memory_records_fts USING fts5(
+                text,
+                content='memory_records',
+                content_rowid='rowid',
+                tokenize = 'unicode61'
+            );
+
+            -- Backfill existing records.
+            INSERT INTO memory_records_fts(rowid, text)
+            SELECT rowid, text FROM memory_records;
+
+            -- Sync on INSERT.
+            CREATE TRIGGER IF NOT EXISTS trg_memory_records_fts_ai
+            AFTER INSERT ON memory_records BEGIN
+                INSERT INTO memory_records_fts(rowid, text)
+                VALUES (new.rowid, new.text);
+            END;
+
+            -- Sync on DELETE.
+            CREATE TRIGGER IF NOT EXISTS trg_memory_records_fts_ad
+            AFTER DELETE ON memory_records BEGIN
+                INSERT INTO memory_records_fts(memory_records_fts, rowid, text)
+                VALUES ('delete', old.rowid, old.text);
+            END;
+
+            -- Sync on UPDATE (delete old index entry, insert new).
+            CREATE TRIGGER IF NOT EXISTS trg_memory_records_fts_au
+            AFTER UPDATE ON memory_records BEGIN
+                INSERT INTO memory_records_fts(memory_records_fts, rowid, text)
+                VALUES ('delete', old.rowid, old.text);
+                INSERT INTO memory_records_fts(rowid, text)
+                VALUES (new.rowid, new.text);
+            END;
+            )SQL"
         }
     };
     return migrations;

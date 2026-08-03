@@ -51,17 +51,13 @@ static toml::value createDefaultConfig() {
         {"rebuild_intent_cache", false}
     });
 
-    config["rag"] = toml::value(toml::table{
-        {"consolidation_interval_blocks", 1000},
-        {"max_faiss_vectors", 50000},
-        {"utility_threshold", 0.1},
-        {"similarity_threshold", 0.85},
-        {"use_llm_for_summary", true},
-        {"llm_summary_model", "meta-llama/llama-4-maverick"}
-    });
-
     config["memory"] = toml::value(toml::table{
-        {"db_path", "./data/memory.db"}
+        {"db_path", "./data/memory.db"},
+        {"retrieval", toml::value(toml::table{
+            {"enabled", true},
+            {"max_results", 5},
+            {"max_context_chars", 4000}
+        })}
     });
 
     return toml::value(std::move(config));
@@ -121,28 +117,42 @@ Config load(const std::string& path) {
         cfg.llm.model = toml::find<std::string>(data, "llm", "model");
         cfg.llm.max_history_tokens = toml::find<int>(data, "llm", "max_history_tokens");
 
-        // Загрузка RAG
-        if (data.contains("rag")) {
-            const auto& rag = data.at("rag");
-            cfg.rag.consolidation_interval_blocks = rag.contains("consolidation_interval_blocks") ?
-                toml::get<int>(rag.at("consolidation_interval_blocks")) : 1000;
-            cfg.rag.max_faiss_vectors = rag.contains("max_faiss_vectors") ?
-                toml::get<int>(rag.at("max_faiss_vectors")) : 50000;
-            cfg.rag.utility_threshold = rag.contains("utility_threshold") ?
-                toml::get<double>(rag.at("utility_threshold")) : 0.1;
-            cfg.rag.similarity_threshold = rag.contains("similarity_threshold") ?
-                toml::get<double>(rag.at("similarity_threshold")) : 0.85;
-            cfg.rag.use_llm_for_summary = rag.contains("use_llm_for_summary") ?
-                toml::get<bool>(rag.at("use_llm_for_summary")) : true;
-            cfg.rag.llm_summary_model = rag.contains("llm_summary_model") ?
-                toml::get<std::string>(rag.at("llm_summary_model")) : "meta-llama/llama-4-maverick";
-        }
         // Загрузка Memory (опциональная секция, есть default)
         cfg.memory.db_path = "./data/memory.db";
+        cfg.memory.retrieval.enabled = true;
+        cfg.memory.retrieval.max_results = 5;
+        cfg.memory.retrieval.max_context_chars = 4000;
         if (data.contains("memory")) {
             const auto& mem = data.at("memory");
             if (mem.contains("db_path")) {
                 cfg.memory.db_path = toml::get<std::string>(mem.at("db_path"));
+            }
+            if (mem.contains("retrieval")) {
+                const auto& retr = mem.at("retrieval");
+                if (retr.contains("enabled")) {
+                    cfg.memory.retrieval.enabled =
+                        toml::get<bool>(retr.at("enabled"));
+                }
+                if (retr.contains("max_results")) {
+                    cfg.memory.retrieval.max_results =
+                        toml::get<int>(retr.at("max_results"));
+                }
+                if (retr.contains("max_context_chars")) {
+                    cfg.memory.retrieval.max_context_chars =
+                        toml::get<int>(retr.at("max_context_chars"));
+                }
+            }
+        }
+
+        // Validate retrieval config.
+        if (cfg.memory.retrieval.enabled) {
+            if (cfg.memory.retrieval.max_results <= 0) {
+                throw std::runtime_error(
+                    "Config: memory.retrieval.max_results must be > 0");
+            }
+            if (cfg.memory.retrieval.max_context_chars <= 0) {
+                throw std::runtime_error(
+                    "Config: memory.retrieval.max_context_chars must be > 0");
             }
         }
     } catch (const std::out_of_range& e) {

@@ -1,4 +1,5 @@
 #include "core/memory/MemoryEvidence.h"
+#include "core/memory/MemoryFacade.h"
 #include "core/memory/MemoryLinks.h"
 #include "core/memory/MemoryRecord.h"
 #include "core/memory/sqlite/MemoryStorage.h"
@@ -87,7 +88,7 @@ TEST(MemoryIntegration, FirstLaunchCreatesDbAndAppliesMigrations) {
         ASSERT_EQ(rc, SQLITE_ROW);
         int count = sqlite3_column_int(stmt, 0);
         sqlite3_finalize(stmt);
-        EXPECT_EQ(count, 2) << "both migrations must be applied";
+        EXPECT_EQ(count, 3) << "all three migrations must be applied";
 
         rc = sqlite3_prepare_v2(raw.raw(),
             "SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' "
@@ -375,7 +376,236 @@ TEST(MemoryIntegration, AllRepositoriesShareConnection) {
 }
 
 // ---------------------------------------------------------------------------
-// 9. (Extra) open creates parent directory if it does not exist.
+// 10. supersedeMemory succeeds atomically — all changes committed.
+// ---------------------------------------------------------------------------
+TEST(MemoryIntegration, SupersedeMemoryAtomicallyCommitsAll) {
+    TestDb test;
+    auto dbPath = test.path();
+    auto storage = sql::MemoryStorage::open(dbPath);
+    ASSERT_TRUE(storage.ok()) << storage.error().message;
+    auto& facade = storage.value()->facade();
+
+    auto now = std::chrono::system_clock::now();
+    auto oldRec = makeRec("old-1", "Old version");
+    ASSERT_TRUE(facade.createMemory(oldRec).ok());
+
+    auto replacement = makeRec("new-1", "New version");
+    auto supersedeRes = facade.supersedeMemory(replacement,
+                                               mem::MemoryId("old-1"), now);
+    ASSERT_TRUE(supersedeRes.ok()) << supersedeRes.error().message;
+
+    // Old record should be Superseded.
+    auto foundOld = facade.getMemory(mem::MemoryId("old-1"));
+    ASSERT_TRUE(foundOld.ok());
+    ASSERT_TRUE(foundOld.value().has_value());
+    EXPECT_EQ(foundOld.value()->status(), mem::MemoryStatus::Superseded);
+
+    // New record should exist and be Active.
+    auto foundNew = facade.getMemory(mem::MemoryId("new-1"));
+    ASSERT_TRUE(foundNew.ok());
+    ASSERT_TRUE(foundNew.value().has_value());
+    EXPECT_EQ(foundNew.value()->status(), mem::MemoryStatus::Active);
+    EXPECT_EQ(foundNew.value()->text(), "New version");
+
+    // Link should exist.
+    // We can't query links via facade, so verify via raw SQL.
+    {
+        sql::Database raw(dbPath);
+        sqlite3_stmt* stmt = nullptr;
+        sqlite3_prepare_v2(raw.raw(),
+            "SELECT COUNT(*) FROM memory_links "
+            "WHERE from_id='new-1' AND to_id='old-1' AND type='Supersedes';",
+            -1, &stmt, nullptr);
+        ASSERT_EQ(sqlite3_step(stmt), SQLITE_ROW);
+        EXPECT_EQ(sqlite3_column_int(stmt, 0), 1)
+            << "Supersedes link must exist";
+        sqlite3_finalize(stmt);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 11. supersedeMemory rollback on failure — nothing is partially saved.
+// ---------------------------------------------------------------------------
+TEST(MemoryIntegration, SupersedeMemoryRollsBackOnFailure) {
+    TestDb test;
+    auto dbPath = test.path();
+    auto storage = sql::MemoryStorage::open(dbPath);
+    ASSERT_TRUE(storage.ok()) << storage.error().message;
+    auto& facade = storage.value()->facade();
+
+    auto now = std::chrono::system_clock::now();
+    auto oldRec = makeRec("old-2", "Old version");
+    ASSERT_TRUE(facade.createMemory(oldRec).ok());
+
+    // Create a replacement with whitespace-only text via reconstitute.
+    // This bypasses domain validation but will fail at the DB trigger level.
+    auto wsReplacement = mem::MemoryRecord::reconstitute(
+        mem::MemoryId("new-2"),
+        mem::MemoryKind::Fact,
+        mem::MemoryOrigin::UserStatement,
+        mem::MemoryStatus::Active,
+        "   ",  // whitespace-only — will be rejected by the trigger
+        0.5f, 0.5f,
+        mem::Sensitivity::Ordinary,
+        now, now,
+        std::nullopt,
+        "{}", 1);
+
+    auto supersedeRes = facade.supersedeMemory(wsReplacement,
+                                               mem::MemoryId("old-2"), now);
+    ASSERT_FALSE(supersedeRes.ok())
+        << "supersedeMemory must fail with whitespace-only text";
+
+    // Old record must still be Active.
+    auto foundOld = facade.getMemory(mem::MemoryId("old-2"));
+    ASSERT_TRUE(foundOld.ok());
+    ASSERT_TRUE(foundOld.value().has_value());
+    EXPECT_EQ(foundOld.value()->status(), mem::MemoryStatus::Active)
+        << "old record must not be Superseded after rollback";
+    EXPECT_EQ(foundOld.value()->text(), "Old version");
+
+    // Replacement must not exist.
+    auto foundNew = facade.getMemory(mem::MemoryId("new-2"));
+    ASSERT_TRUE(foundNew.ok());
+    EXPECT_FALSE(foundNew.value().has_value())
+        << "replacement must not exist after rollback";
+
+    // No link must exist.
+    {
+        sql::Database raw(dbPath);
+        sqlite3_stmt* stmt = nullptr;
+        sqlite3_prepare_v2(raw.raw(),
+            "SELECT COUNT(*) FROM memory_links;",
+            -1, &stmt, nullptr);
+        ASSERT_EQ(sqlite3_step(stmt), SQLITE_ROW);
+        EXPECT_EQ(sqlite3_column_int(stmt, 0), 0)
+            << "no links must exist after rollback";
+        sqlite3_finalize(stmt);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 12. After rollback, the connection is still usable.
+// ---------------------------------------------------------------------------
+TEST(MemoryIntegration, ConnectionUsableAfterRollback) {
+    TestDb test;
+    auto dbPath = test.path();
+    auto storage = sql::MemoryStorage::open(dbPath);
+    ASSERT_TRUE(storage.ok()) << storage.error().message;
+    auto& facade = storage.value()->facade();
+
+    auto now = std::chrono::system_clock::now();
+    auto oldRec = makeRec("old-3", "Old version");
+    ASSERT_TRUE(facade.createMemory(oldRec).ok());
+
+    // Attempt a failing supersede.
+    auto wsReplacement = mem::MemoryRecord::reconstitute(
+        mem::MemoryId("new-3"),
+        mem::MemoryKind::Fact,
+        mem::MemoryOrigin::UserStatement,
+        mem::MemoryStatus::Active,
+        "   ", 0.5f, 0.5f,
+        mem::Sensitivity::Ordinary,
+        now, now,
+        std::nullopt, "{}", 1);
+
+    auto supersedeRes = facade.supersedeMemory(wsReplacement,
+                                               mem::MemoryId("old-3"), now);
+    ASSERT_FALSE(supersedeRes.ok());
+
+    // Connection should still be usable — write a new record.
+    auto newRec = makeRec("after-rollback-1", "After rollback");
+    auto createRes = facade.createMemory(newRec);
+    ASSERT_TRUE(createRes.ok()) << createRes.error().message;
+
+    // Verify it persisted.
+    auto found = facade.getMemory(mem::MemoryId("after-rollback-1"));
+    ASSERT_TRUE(found.ok());
+    ASSERT_TRUE(found.value().has_value());
+    EXPECT_EQ(found.value()->text(), "After rollback");
+}
+
+// ---------------------------------------------------------------------------
+// 13. Original error is preserved, not replaced by rollback error.
+// ---------------------------------------------------------------------------
+TEST(MemoryIntegration, OriginalErrorPreservedAfterRollback) {
+    TestDb test;
+    auto dbPath = test.path();
+    auto storage = sql::MemoryStorage::open(dbPath);
+    ASSERT_TRUE(storage.ok()) << storage.error().message;
+    auto& facade = storage.value()->facade();
+
+    auto oldRec = makeRec("old-4", "Old version");
+    ASSERT_TRUE(facade.createMemory(oldRec).ok());
+
+    auto now = std::chrono::system_clock::now();
+    auto wsReplacement = mem::MemoryRecord::reconstitute(
+        mem::MemoryId("new-4"),
+        mem::MemoryKind::Fact,
+        mem::MemoryOrigin::UserStatement,
+        mem::MemoryStatus::Active,
+        "   ", 0.5f, 0.5f,
+        mem::Sensitivity::Ordinary,
+        now, now,
+        std::nullopt, "{}", 1);
+
+    auto supersedeRes = facade.supersedeMemory(wsReplacement,
+                                               mem::MemoryId("old-4"), now);
+    ASSERT_FALSE(supersedeRes.ok());
+
+    // The error message must mention the original failure (trigger),
+    // not a secondary rollback error.
+    EXPECT_NE(supersedeRes.error().message.find("text must not be empty"),
+              std::string::npos)
+        << "error message must contain the original trigger error: "
+        << supersedeRes.error().message;
+    EXPECT_EQ(supersedeRes.error().code,
+              mem::MemoryErrorCode::RepositoryFailure);
+}
+
+// ---------------------------------------------------------------------------
+// 14. readRecord rejects whitespace-only text (defensive).
+// ---------------------------------------------------------------------------
+TEST(MemoryIntegration, ReadRecordRejectsWhitespaceOnlyText) {
+    TestDb test;
+    auto dbPath = test.path();
+    {
+        // Open raw, insert a legacy row with whitespace-only text.
+        sql::Database raw(dbPath);
+        auto migResult = sql::runMigrations(raw);
+        ASSERT_TRUE(migResult.ok) << migResult.errorMessage;
+
+        // Disable the trigger to simulate legacy data.
+        raw.exec("DROP TRIGGER trg_memory_records_text_not_empty;");
+
+        auto err = raw.exec(
+            "INSERT INTO memory_records "
+            "(id, kind, origin, status, text, confidence, importance, "
+            " sensitivity, created_at, updated_at, attributes_json, "
+            " schema_version) "
+            "VALUES ('ws-legacy', 'Fact', 'UserStatement', 'Active', ' 	 ', "
+            "0.5, 0.5, 'Ordinary', 0, 0, '{}', 1);");
+        ASSERT_TRUE(err.empty()) << err;
+    }
+    // Now open via MemoryStorage. The readRecord in the repository should
+    // reject the whitespace-only record.
+    // It won't be available through the facade.
+    // We can verify by directly using the repository.
+    {
+        sql::Database raw(dbPath);
+        auto migResult = sql::runMigrations(raw);
+        ASSERT_TRUE(migResult.ok) << migResult.errorMessage;
+
+        sql::SqliteMemoryRecordRepository repo(raw);
+        auto found = repo.findById(mem::MemoryId("ws-legacy"));
+        ASSERT_FALSE(found.ok())
+            << "must reject whitespace-only text";
+        EXPECT_EQ(found.error().code, mem::MemoryErrorCode::RepositoryFailure);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// (new) Created parent directory if needed.
 // ---------------------------------------------------------------------------
 TEST(MemoryIntegration, CreatedParentDirectoryIfNeeded) {
     TestDb test;
@@ -385,4 +615,72 @@ TEST(MemoryIntegration, CreatedParentDirectoryIfNeeded) {
         ASSERT_TRUE(res.ok()) << res.error().message;
         EXPECT_TRUE(std::filesystem::exists(deepPath));
     }
+}
+
+// ===========================================================================
+// 17. TransactionRunner absent — supersedeMemory fails before any write.
+// ===========================================================================
+
+TEST(MemoryIntegration, NoTransactionRunnerRejectsSupersede) {
+    TestDb test;
+    auto dbPath = test.path();
+
+    // Open a raw database and run migrations.
+    sql::Database db(dbPath);
+    auto migRes = sql::runMigrations(db);
+    ASSERT_TRUE(migRes.ok) << migRes.errorMessage;
+
+    // Create repositories.
+    sql::SqliteMemoryRecordRepository recordRepo(db);
+    sql::SqliteMemoryEvidenceRepository evidenceRepo(db);
+    sql::SqliteMemoryEntityLinkRepository entityLinkRepo(db);
+    sql::SqliteMemoryLinkRepository linkRepo(db);
+
+    // Create a MemoryFacade WITHOUT a TransactionRunner (nullptr).
+    mem::MemoryFacade facade(recordRepo, evidenceRepo, entityLinkRepo,
+                             linkRepo,
+                             // Explicit nullptr — no transaction runner.
+                             nullptr);
+
+    // Create an old record.
+    auto now = std::chrono::system_clock::now();
+    auto oldRec = makeRec("old-x", "Old record");
+    ASSERT_TRUE(facade.createMemory(oldRec).ok());
+
+    // Create a replacement.
+    auto replacement = makeRec("new-x", "New record");
+
+    // Call supersedeMemory — should fail BEFORE any write because
+    // TransactionRunner is nullptr.
+    auto supersedeRes = facade.supersedeMemory(replacement,
+                                               mem::MemoryId("old-x"), now);
+    ASSERT_FALSE(supersedeRes.ok())
+        << "supersedeMemory must fail when TransactionRunner is nullptr";
+    EXPECT_EQ(supersedeRes.error().code,
+              mem::MemoryErrorCode::RepositoryFailure);
+    EXPECT_NE(supersedeRes.error().message.find("TransactionRunner"),
+              std::string::npos)
+        << "error message should mention missing TransactionRunner";
+
+    // Old record must STILL be Active — no partial write.
+    auto foundOld = facade.getMemory(mem::MemoryId("old-x"));
+    ASSERT_TRUE(foundOld.ok());
+    ASSERT_TRUE(foundOld.value().has_value());
+    EXPECT_EQ(foundOld.value()->status(), mem::MemoryStatus::Active)
+        << "old record must remain Active (no partial write)";
+
+    // Replacement must NOT exist.
+    auto foundNew = facade.getMemory(mem::MemoryId("new-x"));
+    ASSERT_TRUE(foundNew.ok());
+    EXPECT_FALSE(foundNew.value().has_value())
+        << "replacement must not exist when TransactionRunner is nullptr";
+
+    // No link must exist.
+    sqlite3_stmt* stmt = nullptr;
+    sqlite3_prepare_v2(db.raw(),
+        "SELECT COUNT(*) FROM memory_links;", -1, &stmt, nullptr);
+    ASSERT_EQ(sqlite3_step(stmt), SQLITE_ROW);
+    EXPECT_EQ(sqlite3_column_int(stmt, 0), 0)
+        << "no links must exist when TransactionRunner is nullptr";
+    sqlite3_finalize(stmt);
 }

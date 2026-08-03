@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/memory/IMemoryRetriever.h"
 #include "core/memory/MemoryFacade.h"
 #include "core/memory/MemoryTypes.h"
 #include "core/memory/sqlite/SqliteDatabase.h"
@@ -7,6 +8,7 @@
 #include "core/memory/sqlite/SqliteMemoryEvidenceRepository.h"
 #include "core/memory/sqlite/SqliteMemoryLinkRepository.h"
 #include "core/memory/sqlite/SqliteMemoryRecordRepository.h"
+#include "core/memory/sqlite/SqliteMemoryRetriever.h"
 
 #include <memory>
 #include <string>
@@ -50,22 +52,29 @@ public:
     // Access the application-level facade.
     memory::MemoryFacade& facade() noexcept { return *facade_; }
 
+    // Access the read-only retriever (FTS5-based lexical search).
+    // The retriever is owned by MemoryStorage and remains valid for the
+    // lifetime of the storage instance.
+    memory::IMemoryRetriever& retriever() const noexcept { return *retriever_; }
+
 private:
     MemoryStorage(std::unique_ptr<Database> db,
                   std::unique_ptr<SqliteMemoryRecordRepository> recordRepo,
                   std::unique_ptr<SqliteMemoryEvidenceRepository> evidenceRepo,
                   std::unique_ptr<SqliteMemoryEntityLinkRepository> entityLinkRepo,
                   std::unique_ptr<SqliteMemoryLinkRepository> linkRepo,
-                  std::unique_ptr<memory::MemoryFacade> facade);
+                  std::unique_ptr<memory::MemoryFacade> facade,
+                  std::unique_ptr<SqliteMemoryRetriever> retriever);
 
     // Order matters: db_ must be declared first (destroyed last) so that the
-    // connection outlives the repositories and the facade.
+    // connection outlives the repositories, the facade and the retriever.
     std::unique_ptr<Database> db_;
     std::unique_ptr<SqliteMemoryRecordRepository> recordRepo_;
     std::unique_ptr<SqliteMemoryEvidenceRepository> evidenceRepo_;
     std::unique_ptr<SqliteMemoryEntityLinkRepository> entityLinkRepo_;
     std::unique_ptr<SqliteMemoryLinkRepository> linkRepo_;
     std::unique_ptr<memory::MemoryFacade> facade_;
+    std::unique_ptr<SqliteMemoryRetriever> retriever_;
 };
 
 } // namespace memory::sqlite

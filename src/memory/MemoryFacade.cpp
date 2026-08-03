@@ -5,11 +5,13 @@ namespace memory {
 MemoryFacade::MemoryFacade(IMemoryRecordRepository& recordRepository,
                            IMemoryEvidenceRepository& evidenceRepository,
                            IMemoryEntityLinkRepository& entityLinkRepository,
-                           IMemoryLinkRepository& linkRepository)
+                           IMemoryLinkRepository& linkRepository,
+                           TransactionRunner transactionRunner)
     : recordRepository_(recordRepository)
     , evidenceRepository_(evidenceRepository)
     , entityLinkRepository_(entityLinkRepository)
-    , linkRepository_(linkRepository) {}
+    , linkRepository_(linkRepository)
+    , transactionRunner_(std::move(transactionRunner)) {}
 
 MemoryResult<void> MemoryFacade::createMemory(MemoryRecord record) {
     return recordRepository_.save(record);
@@ -73,9 +75,9 @@ MemoryResult<void> MemoryFacade::archiveMemory(const MemoryId& id,
 }
 
 MemoryResult<void> MemoryFacade::supersedeMemory(const MemoryRecord& replacement,
-                                                const MemoryId& replacedId,
-                                                MemoryTimestamp updatedAt) {
-    // 1. Получить старую запись.
+                                                 const MemoryId& replacedId,
+                                                 MemoryTimestamp updatedAt) {
+    // 1. Получить старую запись (чтение — вне транзакции).
     auto found = recordRepository_.findById(replacedId);
     if (!found.ok()) {
         return found.error();
@@ -106,32 +108,42 @@ MemoryResult<void> MemoryFacade::supersedeMemory(const MemoryRecord& replacement
         return transitionRes;
     }
 
-    // 5. Сохранить replacement.
-    auto saveRes = recordRepository_.save(replacement);
-    if (!saveRes.ok()) {
-        return saveRes;
+    // 5. Выполнить все записи атомарно внутри одной транзакции.
+    if (!transactionRunner_) {
+        return MemoryError{MemoryErrorCode::RepositoryFailure,
+                           "supersedeMemory: TransactionRunner is required"};
     }
 
-    // 6. Создать и сохранить связь Supersedes.
-    auto linkRes = MemoryLink::create(replacement.id(), replacedId,
-                                      MemoryLinkType::Supersedes);
-    if (!linkRes.ok()) {
-        return linkRes.error();
-    }
-    auto linkSaveRes = linkRepository_.save(linkRes.value());
-    if (!linkSaveRes.ok()) {
-        return linkSaveRes;
-    }
+    auto doWrites = [&]() -> MemoryResult<void> {
+        // Сохранить replacement.
+        auto saveRes = recordRepository_.save(replacement);
+        if (!saveRes.ok()) {
+            return saveRes;
+        }
 
-    // 7. Перевести старую запись в Superseded.
-    auto statusRes = recordRepository_.updateStatus(replacedId,
-                                                    MemoryStatus::Superseded,
-                                                    updatedAt);
-    if (!statusRes.ok()) {
-        return statusRes;
-    }
+        // Создать и сохранить связь Supersedes.
+        auto linkRes = MemoryLink::create(replacement.id(), replacedId,
+                                          MemoryLinkType::Supersedes);
+        if (!linkRes.ok()) {
+            return linkRes.error();
+        }
+        auto linkSaveRes = linkRepository_.save(linkRes.value());
+        if (!linkSaveRes.ok()) {
+            return linkSaveRes;
+        }
 
-    return MemoryResult<void>{};
+        // Перевести старую запись в Superseded.
+        auto statusRes = recordRepository_.updateStatus(replacedId,
+                                                        MemoryStatus::Superseded,
+                                                        updatedAt);
+        if (!statusRes.ok()) {
+            return statusRes;
+        }
+
+        return MemoryResult<void>{};
+    };
+
+    return transactionRunner_(doWrites);
 }
 
 } // namespace memory

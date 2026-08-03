@@ -5,6 +5,9 @@
 
 #include <sqlite3.h>
 
+#include <algorithm>
+#include <cctype>
+
 namespace memory::sqlite {
 
 SqliteMemoryRecordRepository::SqliteMemoryRecordRepository(Database& db)
@@ -183,10 +186,14 @@ std::optional<MemoryRecord> SqliteMemoryRecordRepository::readRecord(sqlite3_stm
     if (!textPtr) return std::nullopt;
     std::string text(reinterpret_cast<const char*>(textPtr));
 
-    // Domain invariant: text must not be empty. Defensively reject any
-    // corrupted/empty text read from the database rather than returning a
-    // record that violates the invariant.
+    // Domain invariant: text must not be empty or whitespace-only.
+    // Defensively reject any corrupted/empty text read from the database
+    // rather than returning a record that violates the invariant.
     if (text.empty()) {
+        return std::nullopt;
+    }
+    if (std::all_of(text.begin(), text.end(),
+                    [](unsigned char c) { return std::isspace(c); })) {
         return std::nullopt;
     }
 

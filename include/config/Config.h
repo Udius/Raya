@@ -45,22 +45,17 @@ struct FeaturesConfig {
     bool rebuild_intent_cache = false;
 };
 
-struct RagConfig {
-    int         consolidation_interval_blocks = 1000;
-    int         max_faiss_vectors = 50000;
-    double      utility_threshold = 0.1;
-    double      similarity_threshold = 0.85;
-    bool        use_llm_for_summary = true;
-    std::string llm_summary_model = "meta-llama/llama-4-maverick";
-    
-    // Параметры чанкинга
-    int         chunk_size_tokens = 256;      // Размер чанка в токенах
-    double      chunk_overlap_ratio = 0.15;   // Перекрытие между чанками (15%)
-};
-
 struct MemoryConfig {
     // Путь к файлу SQLite-базы Memory. Директория создаётся автоматически.
     std::string db_path = "./data/memory.db";
+
+    // Настройки read-only retrieval.
+    struct RetrievalConfig {
+        bool enabled = true;
+        int max_results = 5;
+        int max_context_chars = 4000;
+    };
+    RetrievalConfig retrieval;
 };
 
 struct Config {
@@ -72,7 +67,6 @@ struct Config {
     SelfModelConfig self_model;
     OutputConfig output;
     FeaturesConfig features;
-    RagConfig rag;
     MemoryConfig memory;
 };
 
