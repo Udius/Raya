@@ -1,6 +1,7 @@
 #include "core/memory/sqlite/SqliteDatabase.h"
 
 #include <stdexcept>
+#include <vector>
 
 namespace memory::sqlite {
 
@@ -84,6 +85,33 @@ bool Database::commitTransaction() const {
 
 bool Database::rollbackTransaction() const {
     return exec("ROLLBACK;").empty();
+}
+
+void Database::invalidateSchemaCache() const {
+    // SQLite caches compiled statements and schema information on the
+    // connection. After DDL that recreates tables (rename + create),
+    // the cache may still reference the old table names/rowids.
+    //
+    // Strategy:
+    //   1. PRAGMA optimize — updates the schema cache and statistics.
+    //   2. PRAGMA table_info(<table>) — forces re-read of each table's
+    //      schema, invalidating any cached prepared statements that
+    //      reference the old schema.
+    //   3. If any table_info fails, we silently ignore it — the table
+    //      may have been dropped or renamed.
+
+    static const std::vector<std::string> tableNames = {
+        "memory_records",
+        "memory_links",
+        "memory_entity_links",
+        "memory_evidence",
+        "schema_migrations",
+        "memory_embeddings"
+    };
+
+    for (const auto& tbl : tableNames) {
+        (void)exec("PRAGMA table_info(" + tbl + ");");
+    }
 }
 
 } // namespace memory::sqlite

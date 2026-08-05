@@ -27,13 +27,16 @@ static mem::MemoryRecord makeRecord(const std::string& id,
                                      const std::string& text = "Test memory") {
     auto now = std::chrono::system_clock::now();
     auto res = mem::MemoryRecord::create(
-        mem::MemoryId(id),
+        id,
         mem::MemoryKind::Fact,
         mem::MemoryOrigin::UserStatement,
         text,
         0.85f,
         0.5f,
         mem::Sensitivity::Ordinary,
+        mem::Visibility::OwnerOnly,
+        "user-1",
+        now,
         now,
         now,
         std::optional<mem::TemporalScope>{},
@@ -52,14 +55,17 @@ static mem::MemoryRecord makeFullRecord(const std::string& id) {
     ts.precision = mem::TimePrecision::Day;
 
     auto res = mem::MemoryRecord::create(
-        mem::MemoryId(id),
+        id,
         mem::MemoryKind::Event,
         mem::MemoryOrigin::DirectObservation,
         "Event with temporal scope",
         0.9f,
         0.7f,
         mem::Sensitivity::Personal,
+        mem::Visibility::OwnerOnly,
+        "user-1",
         earlier,
+        now,
         now,
         ts,
         R"({"key":"value","num":42})",
@@ -329,10 +335,11 @@ TEST_F(SqliteMemoryStorageTest, ReSaveRecordPreservesCreatedAt) {
     // Re-save with a record that has a different createdAt.
     auto later = std::chrono::system_clock::now() + std::chrono::hours(1);
     auto res = mem::MemoryRecord::create(
-        mem::MemoryId("rec-created-1"), mem::MemoryKind::Fact,
+        "rec-created-1", mem::MemoryKind::Fact,
         mem::MemoryOrigin::UserStatement, "Second",
         0.5f, 0.5f, mem::Sensitivity::Ordinary,
-        later, later, std::nullopt, "{}", 1);
+        mem::Visibility::OwnerOnly, "user-1",
+        later, later, later, std::nullopt, "{}", 1);
     ASSERT_TRUE(res.ok());
     ASSERT_TRUE(repo.save(res.value()).ok());
 
@@ -638,9 +645,11 @@ TEST_F(SqliteMemoryStorageTest, AllEnumValuesRoundTrip) {
                       mem::MemoryKind::Hypothesis, mem::MemoryKind::Decision}) {
         auto now = std::chrono::system_clock::now();
         auto res = mem::MemoryRecord::create(
-            mem::MemoryId("rec-enum-k" + std::to_string(i)),
+            "rec-enum-k" + std::to_string(i),
             kind, mem::MemoryOrigin::UserStatement, "text",
-            0.5f, 0.5f, mem::Sensitivity::Ordinary, now, now,
+            0.5f, 0.5f, mem::Sensitivity::Ordinary,
+            mem::Visibility::OwnerOnly, "user-1",
+            now, now, now,
             std::nullopt, "{}", 1);
         ASSERT_TRUE(res.ok());
         ASSERT_TRUE(recordRepo.save(res.value()).ok());
@@ -656,9 +665,11 @@ TEST_F(SqliteMemoryStorageTest, AllEnumValuesRoundTrip) {
                         mem::MemoryOrigin::SystemGenerated}) {
         auto now = std::chrono::system_clock::now();
         auto res = mem::MemoryRecord::create(
-            mem::MemoryId("rec-enum-o" + std::to_string(i)),
+            "rec-enum-o" + std::to_string(i),
             mem::MemoryKind::Fact, origin, "text",
-            0.5f, 0.5f, mem::Sensitivity::Ordinary, now, now,
+            0.5f, 0.5f, mem::Sensitivity::Ordinary,
+            mem::Visibility::OwnerOnly, "user-1",
+            now, now, now,
             std::nullopt, "{}", 1);
         ASSERT_TRUE(res.ok());
         ASSERT_TRUE(recordRepo.save(res.value()).ok());
@@ -676,9 +687,11 @@ TEST_F(SqliteMemoryStorageTest, AllEnumValuesRoundTrip) {
                       mem::Sensitivity::Confidential}) {
         auto now = std::chrono::system_clock::now();
         auto res = mem::MemoryRecord::create(
-            mem::MemoryId("rec-enum-s" + std::to_string(i)),
+            "rec-enum-s" + std::to_string(i),
             mem::MemoryKind::Fact, mem::MemoryOrigin::UserStatement, "text",
-            0.5f, 0.5f, sens, now, now, std::nullopt, "{}", 1);
+            0.5f, 0.5f, sens,
+            mem::Visibility::OwnerOnly, "user-1",
+            now, now, now, std::nullopt, "{}", 1);
         ASSERT_TRUE(res.ok());
         ASSERT_TRUE(recordRepo.save(res.value()).ok());
 
@@ -699,9 +712,11 @@ TEST_F(SqliteMemoryStorageTest, AllEnumValuesRoundTrip) {
         ts.start = now;
         ts.precision = tp;
         auto res = mem::MemoryRecord::create(
-            mem::MemoryId("rec-enum-tp" + std::to_string(i)),
+            "rec-enum-tp" + std::to_string(i),
             mem::MemoryKind::Fact, mem::MemoryOrigin::UserStatement, "text",
-            0.5f, 0.5f, mem::Sensitivity::Ordinary, now, now,
+            0.5f, 0.5f, mem::Sensitivity::Ordinary,
+            mem::Visibility::OwnerOnly, "user-1",
+            now, now, now,
             ts, "{}", 1);
         ASSERT_TRUE(res.ok());
         ASSERT_TRUE(recordRepo.save(res.value()).ok());
@@ -787,9 +802,11 @@ TEST_F(SqliteMemoryStorageTest, TimestampCorrectness) {
         std::chrono::milliseconds(1700000000000)); // 2023-11-14T22:13:20Z
 
     auto res = mem::MemoryRecord::create(
-        mem::MemoryId("rec-ts-1"), mem::MemoryKind::Fact,
+        "rec-ts-1", mem::MemoryKind::Fact,
         mem::MemoryOrigin::UserStatement, "text",
-        0.5f, 0.5f, mem::Sensitivity::Ordinary, tp, tp,
+        0.5f, 0.5f, mem::Sensitivity::Ordinary,
+        mem::Visibility::OwnerOnly, "user-1",
+        tp, tp, tp,
         std::nullopt, "{}", 1);
     ASSERT_TRUE(res.ok());
     ASSERT_TRUE(repo.save(res.value()).ok());

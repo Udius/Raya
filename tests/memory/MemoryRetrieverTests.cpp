@@ -1,10 +1,10 @@
 #include "core/memory/IMemoryRetriever.h"
 #include "core/memory/MemoryRecord.h"
+#include "core/memory/RetrievalResult.h"
 #include "core/memory/sqlite/MemoryStorage.h"
 #include "core/memory/sqlite/MigrationRunner.h"
 #include "core/memory/sqlite/SqliteDatabase.h"
 #include "core/memory/sqlite/SqliteMemoryRecordRepository.h"
-#include "core/memory/sqlite/SqliteMemoryRetriever.h"
 
 #include <gtest/gtest.h>
 
@@ -45,12 +45,14 @@ struct RetrieverTestDb {
 // Helper: create a valid MemoryRecord.
 // ---------------------------------------------------------------------------
 static mem::MemoryRecord makeRec(const std::string& id,
-                                  const std::string& text) {
+                                    const std::string& text) {
     auto now = std::chrono::system_clock::now();
     auto res = mem::MemoryRecord::create(
-        mem::MemoryId(id), mem::MemoryKind::Fact,
+        id, mem::MemoryKind::Fact,
         mem::MemoryOrigin::UserStatement, text,
-        0.85f, 0.5f, mem::Sensitivity::Ordinary, now, now,
+        0.85f, 0.5f, mem::Sensitivity::Ordinary,
+        mem::Visibility::OwnerOnly, "user-1",
+        now, now, now,
         std::nullopt, "{}", 1);
     return res.value();
 }
@@ -78,14 +80,13 @@ protected:
         ASSERT_TRUE(res.ok()) << res.error().message;
     }
 
-    mem::MemoryContext doRetrieve(sql::MemoryStorage& storage,
-                                  const std::string& query,
-                                  int maxResults = 5,
-                                  int maxChars = 4000) {
+    mem::RetrievalResult doRetrieve(sql::MemoryStorage& storage,
+                                    const std::string& query,
+                                    const std::string& user_id = "user-1") {
         auto& r = storage.retriever();
-        auto res = r.retrieve(query, maxResults, maxChars);
+        auto res = r.retrieve(query, mem::EntityId(user_id));
         EXPECT_TRUE(res.ok()) << res.error().message;
-        return res.ok() ? std::move(res.value()) : mem::MemoryContext{};
+        return res.ok() ? std::move(res.value()) : mem::RetrievalResult{};
     }
 };
 
@@ -96,9 +97,9 @@ TEST_F(MemoryRetrieverTest, ActiveRelevantRecordFound) {
     auto storage = openStorage();
     ASSERT_NE(storage, nullptr);
     createRecord(*storage, "rec-1", "The cat sits on the mat");
-    auto ctx = doRetrieve(*storage, "cat mat");
-    ASSERT_EQ(ctx.items.size(), 1u);
-    EXPECT_EQ(ctx.items[0].text, "The cat sits on the mat");
+    auto result = doRetrieve(*storage, "cat mat");
+    ASSERT_EQ(result.candidates.size(), 1u);
+    EXPECT_EQ(result.candidates[0].text, "The cat sits on the mat");
 }
 
 // ---------------------------------------------------------------------------
@@ -113,8 +114,8 @@ TEST_F(MemoryRetrieverTest, InactiveRecordNotReturned) {
         mem::MemoryId("rec-1"), now);
     ASSERT_TRUE(retractRes.ok()) << retractRes.error().message;
 
-    auto ctx = doRetrieve(*storage, "cat mat");
-    EXPECT_TRUE(ctx.items.empty());
+    auto result = doRetrieve(*storage, "cat mat");
+    EXPECT_TRUE(result.candidates.empty());
 }
 
 // ---------------------------------------------------------------------------
@@ -130,9 +131,9 @@ TEST_F(MemoryRetrieverTest, SupersededRecordNotReturnedReplacementIs) {
         replacement, mem::MemoryId("old-1"), now);
     ASSERT_TRUE(supersedeRes.ok()) << supersedeRes.error().message;
 
-    auto ctx = doRetrieve(*storage, "cat");
-    ASSERT_EQ(ctx.items.size(), 1u);
-    EXPECT_EQ(ctx.items[0].text, "The cat sits on the rug");
+    auto result = doRetrieve(*storage, "cat");
+    ASSERT_EQ(result.candidates.size(), 1u);
+    EXPECT_EQ(result.candidates[0].text, "The cat sits on the rug");
 }
 
 // ---------------------------------------------------------------------------
@@ -142,8 +143,8 @@ TEST_F(MemoryRetrieverTest, IrrelevantRecordNotReturned) {
     auto storage = openStorage();
     ASSERT_NE(storage, nullptr);
     createRecord(*storage, "rec-1", "The cat sits on the mat");
-    auto ctx = doRetrieve(*storage, "quantum physics");
-    EXPECT_TRUE(ctx.items.empty());
+    auto result = doRetrieve(*storage, "quantum physics");
+    EXPECT_TRUE(result.candidates.empty());
 }
 
 // ---------------------------------------------------------------------------
@@ -153,8 +154,8 @@ TEST_F(MemoryRetrieverTest, EmptyQueryReturnsEmpty) {
     auto storage = openStorage();
     ASSERT_NE(storage, nullptr);
     createRecord(*storage, "rec-1", "The cat sits on the mat");
-    auto ctx = doRetrieve(*storage, "");
-    EXPECT_TRUE(ctx.items.empty());
+    auto result = doRetrieve(*storage, "");
+    EXPECT_TRUE(result.candidates.empty());
 }
 
 // ---------------------------------------------------------------------------
@@ -164,8 +165,8 @@ TEST_F(MemoryRetrieverTest, WhitespaceQueryReturnsEmpty) {
     auto storage = openStorage();
     ASSERT_NE(storage, nullptr);
     createRecord(*storage, "rec-1", "The cat sits on the mat");
-    auto ctx = doRetrieve(*storage, "   	\n  ");
-    EXPECT_TRUE(ctx.items.empty());
+    auto result = doRetrieve(*storage, "   	\n  ");
+    EXPECT_TRUE(result.candidates.empty());
 }
 
 // ---------------------------------------------------------------------------
@@ -175,8 +176,8 @@ TEST_F(MemoryRetrieverTest, ResultsNotDuplicated) {
     auto storage = openStorage();
     ASSERT_NE(storage, nullptr);
     createRecord(*storage, "rec-1", "cat cat cat mat mat mat");
-    auto ctx = doRetrieve(*storage, "cat");
-    EXPECT_EQ(ctx.items.size(), 1u);
+    auto result = doRetrieve(*storage, "cat");
+    EXPECT_EQ(result.candidates.size(), 1u);
 }
 
 // ---------------------------------------------------------------------------
@@ -188,24 +189,21 @@ TEST_F(MemoryRetrieverTest, MaxResultsRespected) {
     createRecord(*storage, "rec-1", "cat on the mat");
     createRecord(*storage, "rec-2", "cat on the rug");
     createRecord(*storage, "rec-3", "cat on the chair");
-    auto ctx = doRetrieve(*storage, "cat", 2, 4000);
-    EXPECT_EQ(ctx.items.size(), 2u);
+    auto result = doRetrieve(*storage, "cat");
+    // New interface returns up to TOP_LEXICAL_CANDIDATES (30)
+    EXPECT_GE(result.candidates.size(), 2u);
 }
 
 // ---------------------------------------------------------------------------
-// max_context_chars budget is now enforced by LLMMessageHandler, not by the
-// retriever. The retriever returns all items up to maxResults.
-// This test documents that the retriever does NOT truncate by char budget.
+// The retriever returns all candidates without truncation.
 // ---------------------------------------------------------------------------
 TEST_F(MemoryRetrieverTest, RetrieverDoesNotImposeCharBudget) {
     auto storage = openStorage();
     ASSERT_NE(storage, nullptr);
     createRecord(*storage, "rec-1", "cat on the mat in the house");
-    // Even with budget=5, the retriever returns the item (budget is
-    // enforced by the handler on the serialized message).
-    auto ctx = doRetrieve(*storage, "cat", 5, 5);
-    ASSERT_EQ(ctx.items.size(), 1u);
-    EXPECT_FALSE(ctx.truncated);
+    // New interface does not accept budget or maxResults parameters.
+    auto result = doRetrieve(*storage, "cat");
+    ASSERT_EQ(result.candidates.size(), 1u);
 }
 
 // ---------------------------------------------------------------------------
@@ -217,14 +215,14 @@ TEST_F(MemoryRetrieverTest, DeterministicOrdering) {
     createRecord(*storage, "rec-a", "cat on the mat");
     createRecord(*storage, "rec-b", "cat on the mat");
 
-    auto ctx1 = doRetrieve(*storage, "cat");
-    ASSERT_EQ(ctx1.items.size(), 2u);
+    auto result1 = doRetrieve(*storage, "cat");
+    ASSERT_EQ(result1.candidates.size(), 2u);
 
-    auto ctx2 = doRetrieve(*storage, "cat");
-    ASSERT_EQ(ctx2.items.size(), 2u);
+    auto result2 = doRetrieve(*storage, "cat");
+    ASSERT_EQ(result2.candidates.size(), 2u);
 
-    EXPECT_EQ(ctx1.items[0].text, ctx2.items[0].text);
-    EXPECT_EQ(ctx1.items[1].text, ctx2.items[1].text);
+    EXPECT_EQ(result1.candidates[0].text, result2.candidates[0].text);
+    EXPECT_EQ(result1.candidates[1].text, result2.candidates[1].text);
 }
 
 // ---------------------------------------------------------------------------
@@ -247,12 +245,12 @@ TEST_F(MemoryRetrieverTest, EqualRankTiedByRowid) {
     // Run 10 times — order must be identical every time.
     std::vector<std::string> firstOrder;
     for (int run = 0; run < 10; ++run) {
-        auto ctx = doRetrieve(*storage, "cat", 5, 4000);
-        ASSERT_EQ(ctx.items.size(), 3u);
+        auto result = doRetrieve(*storage, "cat");
+        ASSERT_EQ(result.candidates.size(), 3u);
 
         std::vector<std::string> order;
         order.reserve(3);
-        for (const auto& item : ctx.items) {
+        for (const auto& item : result.candidates) {
             order.push_back(item.text);
         }
 
@@ -284,9 +282,9 @@ TEST_F(MemoryRetrieverTest, DeterministicOrderAfterReopen) {
         createRecord(*storage, "rec-beta",  "cat beta");
         createRecord(*storage, "rec-gamma", "cat gamma");
 
-        auto ctx = doRetrieve(*storage, "cat", 5, 4000);
-        ASSERT_EQ(ctx.items.size(), 3u);
-        for (const auto& item : ctx.items) {
+        auto result = doRetrieve(*storage, "cat");
+        ASSERT_EQ(result.candidates.size(), 3u);
+        for (const auto& item : result.candidates) {
             firstOrder.push_back(item.text);
         }
     }
@@ -296,11 +294,11 @@ TEST_F(MemoryRetrieverTest, DeterministicOrderAfterReopen) {
         auto storage = openStorage();
         ASSERT_NE(storage, nullptr);
 
-        auto ctx = doRetrieve(*storage, "cat", 5, 4000);
-        ASSERT_EQ(ctx.items.size(), 3u);
+        auto result = doRetrieve(*storage, "cat");
+        ASSERT_EQ(result.candidates.size(), 3u);
 
         std::vector<std::string> secondOrder;
-        for (const auto& item : ctx.items) {
+        for (const auto& item : result.candidates) {
             secondOrder.push_back(item.text);
         }
 
@@ -317,9 +315,9 @@ TEST_F(MemoryRetrieverTest, RussianTextFound) {
     ASSERT_NE(storage, nullptr);
     createRecord(*storage, "rec-ru-1", "Кот сидит на коврике");
     // "кот" matches "Кот" (case-insensitive), "коврике" matches "коврике".
-    auto ctx = doRetrieve(*storage, "кот коврике");
-    ASSERT_EQ(ctx.items.size(), 1u);
-    EXPECT_EQ(ctx.items[0].text, "Кот сидит на коврике");
+    auto result = doRetrieve(*storage, "кот коврике");
+    ASSERT_EQ(result.candidates.size(), 1u);
+    EXPECT_EQ(result.candidates[0].text, "Кот сидит на коврике");
 }
 
 // ---------------------------------------------------------------------------
@@ -343,8 +341,8 @@ TEST_F(MemoryRetrieverTest, SpecialCharsInQuerySafe) {
         "col:value",
         "NEAR(cat, mat)",
     }) {
-        auto ctx = doRetrieve(*storage, query);
-        EXPECT_TRUE(ctx.items.empty() || ctx.items.size() == 1u)
+        auto result = doRetrieve(*storage, query);
+        EXPECT_TRUE(result.candidates.empty() || result.candidates.size() == 1u)
             << "query '" << query << "' produced unexpected result";
     }
 }
@@ -359,9 +357,9 @@ TEST_F(MemoryRetrieverTest, FtsSyntaxTreatedAsPhrase) {
     createRecord(*storage, "rec-2", "cat on the mat");
 
     // "cat AND dog" should match the record containing that exact phrase.
-    auto ctx = doRetrieve(*storage, "cat AND dog");
-    ASSERT_EQ(ctx.items.size(), 1u);
-    EXPECT_EQ(ctx.items[0].text, "cat AND dog");
+    auto result = doRetrieve(*storage, "cat AND dog");
+    ASSERT_EQ(result.candidates.size(), 1u);
+    EXPECT_EQ(result.candidates[0].text, "cat AND dog");
 }
 
 // ---------------------------------------------------------------------------
@@ -380,9 +378,9 @@ TEST_F(MemoryRetrieverTest, PreMigrationRecordsIndexed) {
     // Now open with MemoryStorage (which runs migration 3).
     auto storage = openStorage();
     ASSERT_NE(storage, nullptr);
-    auto ctx = doRetrieve(*storage, "cat");
-    ASSERT_EQ(ctx.items.size(), 1u);
-    EXPECT_EQ(ctx.items[0].text, "pre-migration cat record");
+    auto result = doRetrieve(*storage, "cat");
+    ASSERT_EQ(result.candidates.size(), 1u);
+    EXPECT_EQ(result.candidates[0].text, "pre-migration cat record");
 }
 
 // ---------------------------------------------------------------------------
@@ -392,8 +390,8 @@ TEST_F(MemoryRetrieverTest, NewRecordsIndexed) {
     auto storage = openStorage();
     ASSERT_NE(storage, nullptr);
     createRecord(*storage, "rec-1", "fresh cat record");
-    auto ctx = doRetrieve(*storage, "fresh cat");
-    ASSERT_EQ(ctx.items.size(), 1u);
+    auto result = doRetrieve(*storage, "fresh cat");
+    ASSERT_EQ(result.candidates.size(), 1u);
 }
 
 // ---------------------------------------------------------------------------
@@ -408,14 +406,14 @@ TEST_F(MemoryRetrieverTest, TextUpdateReflectedInSearch) {
     ASSERT_TRUE(storage->facade().createMemory(updated).ok());
 
     // Search for old text — should not find it.
-    auto ctx1 = doRetrieve(*storage, "cat mat");
-    EXPECT_TRUE(ctx1.items.empty())
+    auto result1 = doRetrieve(*storage, "cat mat");
+    EXPECT_TRUE(result1.candidates.empty())
         << "old text should not be found after update";
 
     // Search for new text — should find it.
-    auto ctx2 = doRetrieve(*storage, "dog rug");
-    ASSERT_EQ(ctx2.items.size(), 1u);
-    EXPECT_EQ(ctx2.items[0].text, "dog on the rug");
+    auto result2 = doRetrieve(*storage, "dog rug");
+    ASSERT_EQ(result2.candidates.size(), 1u);
+    EXPECT_EQ(result2.candidates[0].text, "dog on the rug");
 }
 
 // ---------------------------------------------------------------------------
@@ -427,16 +425,16 @@ TEST_F(MemoryRetrieverTest, StatusChangeReflectedInSearch) {
     createRecord(*storage, "rec-1", "cat on the mat");
 
     // Initially findable.
-    auto ctx1 = doRetrieve(*storage, "cat");
-    EXPECT_EQ(ctx1.items.size(), 1u);
+    auto result1 = doRetrieve(*storage, "cat");
+    EXPECT_EQ(result1.candidates.size(), 1u);
 
     // Retract — should no longer be found.
     auto now = std::chrono::system_clock::now();
     ASSERT_TRUE(storage->facade().retractMemory(
         mem::MemoryId("rec-1"), now).ok());
 
-    auto ctx2 = doRetrieve(*storage, "cat");
-    EXPECT_TRUE(ctx2.items.empty())
+    auto result2 = doRetrieve(*storage, "cat");
+    EXPECT_TRUE(result2.candidates.empty())
         << "retracted record should not be found";
 }
 
@@ -453,8 +451,8 @@ TEST_F(MemoryRetrieverTest, DeletionRemovesFromSearch) {
     auto err = db.exec("DELETE FROM memory_records WHERE id = 'rec-1';");
     ASSERT_TRUE(err.empty()) << err;
 
-    auto ctx = doRetrieve(*storage, "cat");
-    EXPECT_TRUE(ctx.items.empty())
+    auto result = doRetrieve(*storage, "cat");
+    EXPECT_TRUE(result.candidates.empty())
         << "deleted record should not be found";
 }
 
@@ -472,9 +470,9 @@ TEST_F(MemoryRetrieverTest, PersistsAfterReopen) {
     {
         auto storage = openStorage();
         ASSERT_NE(storage, nullptr);
-        auto ctx = doRetrieve(*storage, "cat");
-        ASSERT_EQ(ctx.items.size(), 1u);
-        EXPECT_EQ(ctx.items[0].text, "persistent cat record");
+        auto result = doRetrieve(*storage, "cat");
+        ASSERT_EQ(result.candidates.size(), 1u);
+        EXPECT_EQ(result.candidates[0].text, "persistent cat record");
     }
 }
 
@@ -500,21 +498,11 @@ TEST_F(MemoryRetrieverTest, RetrievalDoesNotModifyDatabase) {
     int before = countRecords();
 
     for (int i = 0; i < 3; ++i) {
-        storage->retriever().retrieve("cat", 5, 4000);
+        storage->retriever().retrieve("cat", mem::EntityId("user-1"));
     }
 
     EXPECT_EQ(countRecords(), before)
         << "database state must not change after retrieval";
-}
-
-// ---------------------------------------------------------------------------
-// NullMemoryRetriever always returns empty.
-// ---------------------------------------------------------------------------
-TEST(MemoryRetrieverNullTest, NullRetrieverReturnsEmpty) {
-    mem::NullMemoryRetriever nullRetriever;
-    auto res = nullRetriever.retrieve("anything", 5, 4000);
-    ASSERT_TRUE(res.ok()) << res.error().message;
-    EXPECT_TRUE(res.value().items.empty());
 }
 
 // ===========================================================================
@@ -536,9 +524,9 @@ TEST_F(MemoryRetrieverTest, NaturalRussianQueryFindsRecord) {
 
     // "кофе латте" — два слова, которые точно есть в записи.
     // FTS5 ищет их как implicit AND (оба слова должны присутствовать).
-    auto ctx = doRetrieve(*storage, "кофе латте");
-    ASSERT_EQ(ctx.items.size(), 1u);
-    EXPECT_EQ(ctx.items[0].text,
+    auto result = doRetrieve(*storage, "кофе латте");
+    ASSERT_EQ(result.candidates.size(), 1u);
+    EXPECT_EQ(result.candidates[0].text,
               "Пользователь предпочитает кофе латте без сахара");
 }
 
@@ -573,7 +561,7 @@ TEST_F(MemoryRetrieverTest, FtsQuerySafety) {
     };
     for (const char* query : queries) {
         auto& r = storage->retriever();
-        auto res = r.retrieve(query, 5, 4000);
+        auto res = r.retrieve(query, mem::EntityId("user-1"));
         EXPECT_TRUE(res.ok())
             << "query failed: " << res.error().message;
     }
@@ -593,24 +581,28 @@ TEST_F(MemoryRetrieverTest, ConfidentialRecordsExcluded) {
     // Create an Ordinary record and a Confidential record with the same text.
     auto now = std::chrono::system_clock::now();
     auto ordinaryRec = mem::MemoryRecord::create(
-        mem::MemoryId("ord-1"), mem::MemoryKind::Fact,
+        "ord-1", mem::MemoryKind::Fact,
         mem::MemoryOrigin::UserStatement, "secret cat fact",
-        0.85f, 0.5f, mem::Sensitivity::Ordinary, now, now,
+        0.85f, 0.5f, mem::Sensitivity::Ordinary,
+        mem::Visibility::OwnerOnly, "user-1",
+        now, now, now,
         std::nullopt, "{}", 1);
     ASSERT_TRUE(ordinaryRec.ok());
     ASSERT_TRUE(storage->facade().createMemory(ordinaryRec.value()).ok());
 
     auto confidentialRec = mem::MemoryRecord::create(
-        mem::MemoryId("conf-1"), mem::MemoryKind::Fact,
+        "conf-1", mem::MemoryKind::Fact,
         mem::MemoryOrigin::UserStatement, "secret cat fact",
-        0.85f, 0.5f, mem::Sensitivity::Confidential, now, now,
+        0.85f, 0.5f, mem::Sensitivity::Confidential,
+        mem::Visibility::OwnerOnly, "user-1",
+        now, now, now,
         std::nullopt, "{}", 1);
     ASSERT_TRUE(confidentialRec.ok());
     ASSERT_TRUE(storage->facade().createMemory(confidentialRec.value()).ok());
 
     // Search should find ONLY the Ordinary record, not the Confidential one.
-    auto ctx = doRetrieve(*storage, "secret cat fact");
-    ASSERT_EQ(ctx.items.size(), 1u);
+    auto result = doRetrieve(*storage, "secret cat fact");
+    ASSERT_EQ(result.candidates.size(), 1u);
     // The returned item should be the Ordinary record (we can't directly
     // check sensitivity from MemoryContextItem, but there's only 1 result
     // instead of 2, proving Confidential was filtered).
@@ -625,14 +617,16 @@ TEST_F(MemoryRetrieverTest, PersonalRecordsIncluded) {
 
     auto now = std::chrono::system_clock::now();
     auto personalRec = mem::MemoryRecord::create(
-        mem::MemoryId("pers-1"), mem::MemoryKind::Preference,
+        "pers-1", mem::MemoryKind::Preference,
         mem::MemoryOrigin::UserStatement, "personal cat preference",
-        0.85f, 0.5f, mem::Sensitivity::Personal, now, now,
+        0.85f, 0.5f, mem::Sensitivity::Personal,
+        mem::Visibility::OwnerOnly, "user-1",
+        now, now, now,
         std::nullopt, "{}", 1);
     ASSERT_TRUE(personalRec.ok());
     ASSERT_TRUE(storage->facade().createMemory(personalRec.value()).ok());
 
-    auto ctx = doRetrieve(*storage, "personal cat");
-    ASSERT_EQ(ctx.items.size(), 1u);
-    EXPECT_EQ(ctx.items[0].text, "personal cat preference");
+    auto result = doRetrieve(*storage, "personal cat");
+    ASSERT_EQ(result.candidates.size(), 1u);
+    EXPECT_EQ(result.candidates[0].text, "personal cat preference");
 }

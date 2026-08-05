@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/memory/EmbeddingService.h"
 #include "core/memory/IMemoryEntityLinkRepository.h"
 #include "core/memory/IMemoryEvidenceRepository.h"
 #include "core/memory/IMemoryLinkRepository.h"
@@ -22,7 +23,8 @@ public:
                  IMemoryEvidenceRepository& evidenceRepository,
                  IMemoryEntityLinkRepository& entityLinkRepository,
                  IMemoryLinkRepository& linkRepository,
-                 TransactionRunner transactionRunner);
+                 TransactionRunner transactionRunner,
+                 EmbeddingService* embeddingService = nullptr);
 
     MemoryResult<void> createMemory(MemoryRecord record);
 
@@ -40,7 +42,7 @@ public:
 
     MemoryResult<void> supersedeMemory(const MemoryRecord& replacement,
                                       const MemoryId& replacedId,
-                                      MemoryTimestamp updatedAt);
+                                      const MemoryTimestamp updatedAt);
 
 private:
     IMemoryRecordRepository& recordRepository_;
@@ -48,6 +50,7 @@ private:
     IMemoryEntityLinkRepository& entityLinkRepository_;
     IMemoryLinkRepository& linkRepository_;
     TransactionRunner transactionRunner_;
+    EmbeddingService* embeddingService_;
 };
 
 } // namespace memory

@@ -7,6 +7,7 @@
 #include "core/SelfModelManager.h"
 #include "core/WorkingMemory.h"
 #include "core/memory/IMemoryRetriever.h"
+#include "core/memory/MemoryExtractor.h"
 
 #include "core/ToolRegistry.h"
 
@@ -28,14 +29,13 @@ public:
         const std::string& systemPrompt,
         int maxHistoryTokens,
         std::shared_ptr<ToolRegistry> toolRegistry,
-        memory::IMemoryRetriever& memoryRetriever,
-        int memoryMaxResults = 5,
-        int memoryMaxContextChars = 4000,
+        memory::IMemoryRetriever* memoryRetriever,
         std::shared_ptr<common::UserOutput> userOutput = nullptr,
         std::shared_ptr<SelfModelManager> selfModel = nullptr,
         int updateAfterNResponses = 5,
         bool rebuildIntentCache = false,
-        std::shared_ptr<telegram::ITelegramClient> telegramClient = nullptr
+        std::shared_ptr<telegram::ITelegramClient> telegramClient = nullptr,
+        memory::IMemoryExtractor* memoryExtractor = nullptr
     );
     std::string handle(const event::Event& event) override;
 
@@ -52,7 +52,8 @@ public:
 
     // Public for testing — builds the Memory Context message without side effects.
     std::string buildMemoryContextMessage(const std::string& userText);
-    void injectMemoryContext(std::vector<IOpenAIChat::Message>& history,
+    void injectMemoryContext(int64_t chatId,
+                             std::vector<IOpenAIChat::Message>& history,
                              const std::string& userText);
 
 private:
@@ -112,12 +113,13 @@ private:
     // Telegram-клиент (через интерфейс)
     std::shared_ptr<telegram::ITelegramClient> client_;
 
-    // Read-only memory retriever — non-owning reference.
-    // Owned by MemoryStorage or a static NullMemoryRetriever.
-    // Valid for the entire lifetime of LLMMessageHandler.
-    memory::IMemoryRetriever& memoryRetriever_;
-    int memoryMaxResults_ = 0;
-    int memoryMaxContextChars_ = 0;
+    // Read-only memory retriever — non-owning pointer (nullptr if disabled).
+    memory::IMemoryRetriever* memoryRetriever_ = nullptr;
+
+    // Fact extractor for long-term memory — non-owning pointer (nullptr if disabled).
+    memory::IMemoryExtractor* memoryExtractor_ = nullptr;
+    int maxContextChars_ = 4000;
+    int64_t currentChatId_ = 0;
 
     static constexpr int MAX_TOOL_ITERATIONS = 5;
 };

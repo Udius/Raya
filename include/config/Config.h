@@ -54,6 +54,8 @@ struct MemoryConfig {
         bool enabled = true;
         int max_results = 5;
         int max_context_chars = 4000;
+        double alpha = 0.5;           // Weight for lexical score (1-alpha for semantic)
+        int top_k_vector = 30;         // Number of semantic candidates to consider
     };
     RetrievalConfig retrieval;
 };

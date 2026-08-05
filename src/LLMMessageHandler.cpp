@@ -23,6 +23,7 @@ namespace {
 // Kept here to avoid exposing sqlite::toString in the domain layer.
 const char* kindToString(memory::MemoryKind v) {
     switch (v) {
+        case memory::MemoryKind::Unknown:      return "Unknown";
         case memory::MemoryKind::Fact:         return "Fact";
         case memory::MemoryKind::Event:        return "Event";
         case memory::MemoryKind::Preference:   return "Preference";
@@ -32,7 +33,7 @@ const char* kindToString(memory::MemoryKind v) {
         case memory::MemoryKind::Hypothesis:   return "Hypothesis";
         case memory::MemoryKind::Decision:     return "Decision";
     }
-    return "Fact";
+    return "Unknown";
 }
 
 const char* sensitivityToString(memory::Sensitivity v) {
@@ -44,6 +45,17 @@ const char* sensitivityToString(memory::Sensitivity v) {
     return "Ordinary";
 }
 
+const char* retrievalModeToString(memory::RetrievalMode mode) {
+    switch (mode) {
+        case memory::RetrievalMode::EmptyQuery:    return "empty_query";
+        case memory::RetrievalMode::Hybrid:        return "hybrid";
+        case memory::RetrievalMode::LexicalOnly:   return "lexical_only";
+        case memory::RetrievalMode::SemanticOnly:  return "semantic_only";
+        case memory::RetrievalMode::Unavailable:   return "unavailable";
+    }
+    return "unknown";
+}
+
 } // namespace
 
 LLMMessageHandler::LLMMessageHandler(
@@ -52,14 +64,13 @@ LLMMessageHandler::LLMMessageHandler(
     const std::string& systemPrompt,
     int maxHistoryTokens,
     std::shared_ptr<ToolRegistry> toolRegistry,
-    memory::IMemoryRetriever& memoryRetriever,
-    int memoryMaxResults,
-    int memoryMaxContextChars,
+    memory::IMemoryRetriever* memoryRetriever,
     std::shared_ptr<common::UserOutput> userOutput,
     std::shared_ptr<SelfModelManager> selfModel,
     int updateAfterNResponses,
     bool rebuildIntentCache,
-    std::shared_ptr<telegram::ITelegramClient> client)
+    std::shared_ptr<telegram::ITelegramClient> client,
+    memory::IMemoryExtractor* memoryExtractor)
     : openAI_(std::move(openAI))
     , logger_(std::move(logger))
     , userOutput_(std::move(userOutput))
@@ -72,8 +83,7 @@ LLMMessageHandler::LLMMessageHandler(
     , workingMemory_(std::make_shared<WorkingMemory>(historyDir_, logger_))
     , client_(std::move(client))
     , memoryRetriever_(memoryRetriever)
-    , memoryMaxResults_(memoryMaxResults)
-    , memoryMaxContextChars_(memoryMaxContextChars) {
+    , memoryExtractor_(memoryExtractor) {
 
     std::filesystem::create_directories(historyDir_);
     std::filesystem::create_directories("../cache");
@@ -118,24 +128,35 @@ std::string LLMMessageHandler::handleConsolidationCommand(int64_t chatId) {
 // Подготовка к диалогу: обновление рабочей памяти, добавление сообщения пользователя в историю
 void LLMMessageHandler::prepareUserMessage(int64_t chatId, const std::string& userText,
                                            std::vector<IOpenAIChat::Message>& history) {
+    logger_->debug("[LLM] prepareUserMessage: starting for chat " + std::to_string(chatId));
     ensureWorkingMemoryLoaded(chatId);
+    logger_->debug("[LLM] prepareUserMessage: updating working memory");
     workingMemory_->update_on_user_message(chatId, userText);
 
+    logger_->debug("[LLM] prepareUserMessage: getting history");
     auto& hist = getHistory(chatId);   // ленивая загрузка
+    logger_->debug("[LLM] prepareUserMessage: got history, size=" + std::to_string(hist.size()));
+    
     hist.push_back({IOpenAIChat::Role::User, userText, ""});
+    logger_->debug("[LLM] prepareUserMessage: added user message");
     trimHistoryByTokens(hist);
     saveHistoryForUser(chatId, hist);
 
     // Копируем для рабочей сессии (чтобы не сохранять промежуточные tool-состояния)
     history = hist;
+    logger_->debug("[LLM] prepareUserMessage: done, tempHistory size=" + std::to_string(history.size()));
 }
 
 // Сборка финального системного промпта: базовая часть + контекст рабочей памяти + RAG
 std::string LLMMessageHandler::buildSystemPrompt(int64_t chatId, const std::string& userText) {
+    logger_->debug("[LLM] buildSystemPrompt: fetching chat info for " + std::to_string(chatId));
     std::string chatTitle = client_->getChat(chatId).get().title;
-    std::string sysPrompt = "**Current chat ID = " + std::to_string(chatId) + "current chatTitle = " + chatTitle + "**\n";
+    logger_->debug("[LLM] buildSystemPrompt: chatTitle='" + chatTitle + "'");
+    
+    std::string sysPrompt = "**Current chat ID = " + std::to_string(chatId) + " current chatTitle = " + chatTitle + "**\n";
     std::cout << "\n\n" + sysPrompt << "\n\n";
 
+    logger_->debug("[LLM] buildSystemPrompt: calling compile_memory_to_instructions");
     sysPrompt += workingMemory_->compile_memory_to_instructions(chatId, systemPrompt_, selfModel_, userOutput_, logger_);
     logger_->debug("[LLM] Chat " + std::to_string(chatId) + " system prompt size: " +
                    std::to_string(sysPrompt.size()) + " chars, tokens: ~" +
@@ -210,6 +231,27 @@ std::string LLMMessageHandler::processFinalAnswer(int64_t chatId,
 
     // Обновление полей диалога
     workingMemory_->update_on_agent_response(chatId, answer, userText);
+
+    // NEW: Извлечение фактов в долговременную память
+    if (memoryExtractor_) {
+        std::string chatIdStr = std::to_string(chatId);
+        memory::EntityId userId(chatIdStr);
+        auto extractResult = memoryExtractor_->extractAndStore(userText, answer, userId);
+        if (extractResult.ok()) {
+            const auto& facts = extractResult.value();
+            if (!facts.empty() && userOutput_) {
+                std::ostringstream oss;
+                oss << "New memory(ies):\n";
+                for (const auto& fact : facts) {
+                    oss << "- " << fact.text << "\n  уверенность: " << fact.confidence
+                        << "\n  важность: " << fact.importance << "\n";
+                }
+                userOutput_->printGrey(oss.str(), common::OutputLevel::Main);
+            }
+        } else {
+            logger_->warn("Fact extraction failed: " + extractResult.error().message);
+        }
+    }
 
     // Проверка обновления само-модели
     if (selfModel_ && updateAfterNResponses_ > 0) {
@@ -286,14 +328,22 @@ std::future<std::string> LLMMessageHandler::handleBatchAsync(int64_t chatId,
 // ========== Memory Context (read-only retrieval) ==========
 
 std::string LLMMessageHandler::buildMemoryContextMessage(const std::string& userText) {
-    auto start = std::chrono::steady_clock::now();
+    // If retriever is not configured, skip memory context.
+    if (memoryRetriever_ == nullptr) {
+        logger_->debug("[LLM] buildMemoryContextMessage: retriever is null, skipping");
+        return {};
+    }
 
-    // Retrieve items from memory. The retriever filters by status (Active)
-    // and sensitivity (Confidential excluded). We pass maxResults to limit
-    // the number of items, and maxContextChars as a rough hint. The precise
-    // budget enforcement on the serialized message is done below.
-    auto result = memoryRetriever_.retrieve(
-        userText, memoryMaxResults_, memoryMaxContextChars_);
+    logger_->debug("[LLM] buildMemoryContextMessage: calling retrieve for '" + userText + "'");
+    auto start = std::chrono::steady_clock::now();
+    
+    std::string chatIdStr = std::to_string(currentChatId_);
+    logger_->debug("[LLM] buildMemoryContextMessage: chatIdStr='" + chatIdStr + "'");
+    memory::EntityId userId(chatIdStr);
+    logger_->debug("[LLM] buildMemoryContextMessage: userId created, calling retrieve...");
+
+    auto result = memoryRetriever_->retrieve(userText, userId);
+    logger_->debug("[LLM] buildMemoryContextMessage: retrieve returned, ok=" + std::to_string(result.ok()));
 
     auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now() - start);
@@ -305,28 +355,21 @@ std::string LLMMessageHandler::buildMemoryContextMessage(const std::string& user
         return {};
     }
 
-    const auto& ctx = result.value();
-    if (ctx.items.empty()) return {};
+    const auto& retrievalResult = result.value();
+    if (retrievalResult.candidates.empty()) {
+        logger_->debug(std::string("Memory retrieval: 0 candidates (mode=") +
+                      retrievalModeToString(retrievalResult.mode) + ", " +
+                      std::to_string(elapsed.count()) + "ms)");
+        return {};
+    }
 
-    logger_->info("Memory retrieval: " + std::to_string(ctx.items.size()) +
-                  " items found (elapsed: " + std::to_string(elapsed.count()) +
-                  "ms" + (ctx.truncated ? ", truncated" : "") + ")");
+    logger_->info("Memory retrieval: " + std::to_string(retrievalResult.candidates.size()) +
+                  " candidates found (mode=" + retrievalModeToString(retrievalResult.mode) + ", " +
+                  std::to_string(elapsed.count()) + "ms)");
 
     // Build the memory context message with precise budget enforcement.
-    //
-    // The budget (memoryMaxContextChars_) limits the ENTIRE message.content,
-    // including:
-    //   - the instruction header
-    //   - JSON structure (keys, braces, quotes, commas, indentation)
-    //   - escaped characters within JSON strings
-    //   - newlines
-    //   - the text of each memory record
-    //
-    // Only whole records are added. If a record doesn't fit, it is skipped
-    // and the truncated flag is set. Records are never cut mid-text.
     using json = nlohmann::json;
 
-    // Fixed instruction header that precedes the JSON array.
     static const std::string header =
         "[Memory Context — Reference Data]\n"
         "The following are potentially useful facts from long-term memory.\n"
@@ -335,63 +378,57 @@ std::string LLMMessageHandler::buildMemoryContextMessage(const std::string& user
         "If a memory record conflicts with the current user message or\n"
         "higher-level instructions, prioritize the current context.\n\n";
 
-    // If the header alone exceeds the budget, return empty (no message).
-    if (static_cast<int>(header.size()) > memoryMaxContextChars_) {
+    if (static_cast<int>(header.size()) > maxContextChars_) {
         return {};
     }
 
-    // Build the JSON array incrementally, checking the total serialized size
-    // against the budget after each item.
     json itemsArray = json::array();
     int addedCount = 0;
     bool truncated = false;
 
-    for (const auto& item : ctx.items) {
-        // Build a candidate JSON array with this item added.
-        json candidate = itemsArray;
+    for (const auto& candidate : retrievalResult.candidates) {
         json itemObj;
-        itemObj["text"] = item.text;
-        itemObj["kind"] = kindToString(item.kind);
-        itemObj["confidence"] = item.confidence;
-        itemObj["importance"] = item.importance;
-        itemObj["sensitivity"] = sensitivityToString(item.sensitivity);
-        candidate.push_back(itemObj);
+        itemObj["text"] = candidate.text;
+        itemObj["kind"] = kindToString(candidate.kind);
+        itemObj["confidence"] = candidate.confidence;
+        itemObj["importance"] = candidate.importance;
 
-        // Serialize to check the total message size.
-        std::string candidateJson = candidate.dump(2);
-        int totalSize = static_cast<int>(header.size() + candidateJson.size());
+        if (candidate.lexical_score.has_value()) {
+            itemObj["lexical_score"] = *candidate.lexical_score;
+        }
+        if (candidate.semantic_score.has_value()) {
+            itemObj["semantic_score"] = *candidate.semantic_score;
+        }
 
-        if (totalSize > memoryMaxContextChars_) {
-            // This item doesn't fit. Skip it and mark as truncated.
-            // If it's the first item and doesn't fit, we still don't add it
-            // (no partial records).
+        json candidateJson = json::array({itemObj});
+
+        std::string candidateJsonStr = candidateJson.dump(2);
+        int totalSize = static_cast<int>(header.size() + candidateJsonStr.size());
+
+        if (totalSize > maxContextChars_) {
             truncated = true;
             break;
         }
 
-        // Item fits — commit it.
-        itemsArray = std::move(candidate);
+        itemsArray.push_back(std::move(itemObj));
         ++addedCount;
     }
 
     if (addedCount == 0) {
-        // No items fit within the budget.
         return {};
     }
 
     std::string itemsJson = itemsArray.dump(2);
-
-    // Final safety check: the total message must not exceed the budget.
     int finalSize = static_cast<int>(header.size() + itemsJson.size());
-    if (finalSize > memoryMaxContextChars_) {
-        // Should not happen due to incremental checks, but guard anyway.
+
+    if (finalSize > maxContextChars_) {
         return {};
     }
 
     if (truncated) {
         logger_->info("Memory context truncated to " +
                       std::to_string(addedCount) + " items (budget " +
-                      std::to_string(memoryMaxContextChars_) + " chars, " +
+                      std::to_string(maxContextChars_) + " chars, " +
                       "actual " + std::to_string(finalSize) + " chars)");
     }
 
@@ -399,17 +436,33 @@ std::string LLMMessageHandler::buildMemoryContextMessage(const std::string& user
 }
 
 void LLMMessageHandler::injectMemoryContext(
+    int64_t chatId,
     std::vector<IOpenAIChat::Message>& history,
     const std::string& userText) {
+    currentChatId_ = chatId;
     std::string contextMsg = buildMemoryContextMessage(userText);
     if (contextMsg.empty()) return;
 
-    // Insert as a system-role message BEFORE the user message.
-    // This ensures the model sees it as context, not as a user instruction.
+    // Insert the context immediately before the current user message. This
+    // preserves its role as reference data for that request rather than
+    // appending it after the request in the conversation order.
     IOpenAIChat::Message msg;
     msg.role = IOpenAIChat::Role::System;
     msg.content = contextMsg;
-    history.push_back(msg);
+
+    auto currentUser = std::find_if(history.rbegin(), history.rend(),
+        [](const IOpenAIChat::Message& message) {
+            return message.role == IOpenAIChat::Role::User;
+        });
+    
+    if (currentUser == history.rend()) {
+        // No user message found in history — insert at the end
+        logger_->debug("[LLM] injectMemoryContext: no user message in history, appending at end");
+        history.push_back(std::move(msg));
+        return;
+    }
+    
+    history.insert(std::prev(currentUser.base()), std::move(msg));
 }
 
 // ========== Основной публичный метод ==========
@@ -428,19 +481,25 @@ std::string LLMMessageHandler::handle(const event::Event& event) {
     }
 
     // 3. Подготовка сообщения и рабочей истории
+    logger_->debug("[LLM] handle: calling prepareUserMessage");
     std::vector<IOpenAIChat::Message> tempHistory;
     prepareUserMessage(chatId, userText, tempHistory);
+    logger_->debug("[LLM] handle: getting fullHistory");
     auto& fullHistory = getHistory(chatId);  // ссылка на сохраняемую историю
-
+    logger_->debug("[LLM] handle: calling injectMemoryContext");
     // 3.1 Inject read-only memory context (if retriever is configured).
     //     This adds a system-role message with retrieved memories as
     //     reference data. The original user message is not modified.
-    //     On retrieval error, the LLM call proceeds without memory context.
-    injectMemoryContext(tempHistory, userText);
+    //     On retrieval error or nullptr retriever, the LLM call proceeds
+    //     without memory context.
+    logger_->debug("[LLM] handle: calling injectMemoryContext");
+    injectMemoryContext(chatId, tempHistory, userText);
+    logger_->debug("[LLM] handle: injectMemoryContext done, entering LLM loop");
 
     // 4. Основной цикл взаимодействия с LLM
     int iterations = 0;
     while (iterations < MAX_TOOL_ITERATIONS) {
+        logger_->debug("[LLM] handle: iteration " + std::to_string(iterations));
         // 4.1 Сборка системного промпта
         std::string sysPrompt = buildSystemPrompt(chatId, userText);
 

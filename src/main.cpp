@@ -13,6 +13,8 @@
 #include "EmbeddingClient.h"
 
 #include "core/memory/sqlite/MemoryStorage.h"
+#include "core/memory/sqlite/Transaction.h"
+#include "core/memory/MemoryExtractor.h"
 
 #include <csignal>
 #include <atomic>
@@ -87,19 +89,34 @@ int main() {
             common::ConsoleLogger::fromString(cfg.logging.level)
         );
 
+        // Инициализация EmbeddingClient до создания MemoryStorage.
+        std::shared_ptr<EmbeddingClient> embeddingClient;
+        if (!cfg.additional_llm.embedding_endpoint.empty() && !cfg.additional_llm.embedding_api_key.empty()) {
+            EmbeddingClient::Endpoint embEndpoint{
+                cfg.additional_llm.embedding_endpoint,
+                cfg.additional_llm.embedding_api_key,
+                cfg.additional_llm.embedding_model
+            };
+            embeddingClient = std::make_shared<EmbeddingClient>(embEndpoint);
+            logger->info("Embedding client initialized");
+        } else {
+            logger->warn("Embedding client not configured, self-model will not use embeddings");
+        }
+
         // ---- Memory storage composition root ----
         // MemoryStorage owns Database, repositories, facade, and retriever.
-        // LLMMessageHandler receives IMemoryRetriever& (non-owning reference).
-        // This reference is valid for the lifetime of MemoryStorage, which
+        // LLMMessageHandler receives IMemoryRetriever* (non-owning pointer).
+        // This pointer is valid for the lifetime of MemoryStorage, which
         // lives until the end of main().
         //
-        // When retrieval is disabled, a statically-allocated
-        // NullMemoryRetriever is used instead.
-        //
-        static memory::NullMemoryRetriever nullRetrieverInstance;
+        // When retrieval is disabled, retriever is set to nullptr.
+        // LLMMessageHandler must check for nullptr before calling retrieve().
 
         logger->info("Initializing Memory storage at " + cfg.memory.db_path + "...");
-        auto memoryStorageRes = memory::sqlite::MemoryStorage::open(cfg.memory.db_path);
+        auto memoryStorageRes = memory::sqlite::MemoryStorage::open(
+            cfg.memory.db_path, embeddingClient,
+            cfg.memory.retrieval.alpha,
+            cfg.memory.retrieval.top_k_vector);
         if (!memoryStorageRes.ok()) {
             logger->error("Failed to initialize Memory storage: "
                           + memoryStorageRes.error().message);
@@ -109,16 +126,13 @@ int main() {
         auto& memoryFacade = memoryStorage.facade();
         (void)memoryFacade; // available for future integration
 
-        // Select the retriever: from MemoryStorage or NullMemoryRetriever.
-        memory::IMemoryRetriever& retrieverRef = cfg.memory.retrieval.enabled
-            ? memoryStorage.retriever()
-            : static_cast<memory::IMemoryRetriever&>(nullRetrieverInstance);
+        // Select the retriever: from MemoryStorage or nullptr when disabled.
+        memory::IMemoryRetriever* retrieverPtr = cfg.memory.retrieval.enabled
+            ? &memoryStorage.retriever()
+            : nullptr;
 
         if (cfg.memory.retrieval.enabled) {
-            logger->info("Memory retrieval enabled (max_results=" +
-                         std::to_string(cfg.memory.retrieval.max_results) +
-                         ", max_context_chars=" +
-                         std::to_string(cfg.memory.retrieval.max_context_chars) + ")");
+            logger->info("Memory retrieval enabled");
         } else {
             logger->info("Memory retrieval disabled by configuration");
         }
@@ -186,30 +200,33 @@ int main() {
         auto toolRegistry = std::make_shared<core::ToolRegistry>();
         core::builtins::registerBuiltins(*toolRegistry);
 
-        std::shared_ptr<EmbeddingClient> embeddingClient;
-        if (!cfg.additional_llm.embedding_endpoint.empty() && !cfg.additional_llm.embedding_api_key.empty()) {
-            EmbeddingClient::Endpoint embEndpoint{
-                cfg.additional_llm.embedding_endpoint,
-                cfg.additional_llm.embedding_api_key,
-                cfg.additional_llm.embedding_model
-            };
-            embeddingClient = std::make_shared<EmbeddingClient>(embEndpoint);
-            logger->info("Embedding client initialized");
-        } else {
-            logger->warn("Embedding client not configured, self-model will not use embeddings");
+        // Create MemoryExtractor for fact extraction from conversations.
+        // Enabled only when both LLM and Memory storage are available.
+        std::shared_ptr<memory::IMemoryExtractor> memoryExtractor;
+        if (retrieverPtr) {
+            memoryExtractor = memory::createMemoryExtractor(
+                openAI.get(),
+                memoryStorageRes.value()->facade(),
+                logger,
+                1,  // schemaVersion
+                [&memoryStorage](memory::TransactionCallback fn) {
+                    return memory::sqlite::runInTransaction(
+                        memoryStorage.database(), std::move(fn));
+                }
+            );
+            logger->info("Memory fact extractor initialized");
         }
 
         // Создание обработчика с инструментами
         auto handler = std::make_shared<core::LLMMessageHandler>(
             openAI, logger, systemPrompt, cfg.llm.max_history_tokens,
             toolRegistry,
-            retrieverRef,
-            cfg.memory.retrieval.max_results,
-            cfg.memory.retrieval.max_context_chars,
+            retrieverPtr,
             userOutput, selfModel,
             cfg.self_model.update_after_n_responses,
             cfg.features.rebuild_intent_cache,
-            client
+            client,
+            memoryExtractor.get()
         );
 
         // Подключаем embeddingClient к WorkingMemory

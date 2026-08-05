@@ -10,7 +10,6 @@
 #include "common/ILogger.h"
 #include "common/UserOutput.h"
 #include "IOpenAIChat.h"
-#include "EmbeddingClient.h" 
 
 namespace core {
 
@@ -40,9 +39,6 @@ public:
                 std::shared_ptr<common::UserOutput> userOutput = nullptr);
 
 private:
-    std::vector<float> mergeEmbeddings(const std::vector<float>& oldEmbedding,
-                                       const std::vector<float>& newEmbedding) const;
-
     std::string filePath_;
     SelfModelState state_;
 };

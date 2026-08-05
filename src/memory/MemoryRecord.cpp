@@ -4,6 +4,7 @@
 #include <cctype>
 #include <cmath>
 #include <locale>
+#include <optional>
 
 namespace memory {
 
@@ -32,8 +33,11 @@ MemoryRecord::MemoryRecord(const MemoryId& id,
                            float confidence,
                            float importance,
                            Sensitivity sensitivity,
+                           Visibility visibility,
+                           const EntityId& owner_id,
                            MemoryTimestamp createdAt,
                            MemoryTimestamp updatedAt,
+                           MemoryTimestamp observedAt,
                            std::optional<TemporalScope> temporalScope,
                            const std::string& attributesJson,
                            std::uint32_t schemaVersion)
@@ -45,29 +49,48 @@ MemoryRecord::MemoryRecord(const MemoryId& id,
     , confidence_(confidence)
     , importance_(importance)
     , sensitivity_(sensitivity)
+    , visibility_(visibility)
+    , owner_id_(owner_id)
     , createdAt_(createdAt)
     , updatedAt_(updatedAt)
+    , observedAt_(observedAt)
     , temporalScope_(std::move(temporalScope))
     , attributesJson_(attributesJson)
     , schemaVersion_(schemaVersion) {}
 
 MemoryResult<MemoryRecord> MemoryRecord::create(
-    const MemoryId& id,
+    std::string id,
     MemoryKind kind,
     MemoryOrigin origin,
-    const std::string& text,
+    std::string text,
     float confidence,
     float importance,
     Sensitivity sensitivity,
+    Visibility visibility,
+    std::string owner_id,
     MemoryTimestamp createdAt,
     MemoryTimestamp updatedAt,
+    MemoryTimestamp observedAt,
     std::optional<TemporalScope> temporalScope,
-    const std::string& attributesJson,
+    std::string attributesJson,
     std::uint32_t schemaVersion) {
 
-    if (id.value().empty()) {
+    // Validate id — catch std::invalid_argument from Identifier constructor.
+    std::optional<MemoryId> memoryId;
+    try {
+        memoryId = MemoryId{id};
+    } catch (const std::invalid_argument&) {
         return MemoryError{MemoryErrorCode::InvalidArgument,
                            "MemoryRecord::create: id must not be empty"};
+    }
+
+    // Validate owner_id — catch std::invalid_argument from Identifier constructor.
+    std::optional<EntityId> ownerId;
+    try {
+        ownerId = EntityId{std::move(owner_id)};
+    } catch (const std::invalid_argument&) {
+        return MemoryError{MemoryErrorCode::InvalidArgument,
+                           "MemoryRecord::create: owner_id must not be empty"};
     }
 
     const std::string trimmed = trim(text);
@@ -96,53 +119,86 @@ MemoryResult<MemoryRecord> MemoryRecord::create(
                            "MemoryRecord::create: createdAt must not be later than updatedAt"};
     }
 
+    if (observedAt > updatedAt) {
+        return MemoryError{MemoryErrorCode::InvalidArgument,
+                           "MemoryRecord::create: observedAt must not be later than updatedAt"};
+    }
+
     if (temporalScope && temporalScope->start && temporalScope->end &&
         temporalScope->end < temporalScope->start) {
         return MemoryError{MemoryErrorCode::InvalidArgument,
                            "MemoryRecord::create: temporalScope end must not be earlier than start"};
     }
 
-    return MemoryRecord(id, kind, origin, MemoryStatus::Active, trimmed, confidence,
-                        importance, sensitivity, createdAt, updatedAt,
-                        std::move(temporalScope), attributesJson, schemaVersion);
+    return MemoryRecord(*memoryId, kind, origin, MemoryStatus::Active, trimmed, confidence,
+                        importance, sensitivity, visibility, *ownerId, createdAt, updatedAt,
+                        observedAt, std::move(temporalScope), std::move(attributesJson), schemaVersion);
 }
 
 MemoryRecord MemoryRecord::reconstitute(
-    const MemoryId& id,
+    std::string id,
     MemoryKind kind,
     MemoryOrigin origin,
     MemoryStatus status,
-    const std::string& text,
+    std::string text,
     float confidence,
     float importance,
     Sensitivity sensitivity,
+    Visibility visibility,
+    std::string owner_id,
     MemoryTimestamp createdAt,
     MemoryTimestamp updatedAt,
+    MemoryTimestamp observedAt,
     std::optional<TemporalScope> temporalScope,
-    const std::string& attributesJson,
+    std::string attributesJson,
     std::uint32_t schemaVersion) {
-    return MemoryRecord(id, kind, origin, status, text, confidence, importance,
-                        sensitivity, createdAt, updatedAt, std::move(temporalScope),
-                        attributesJson, schemaVersion);
+
+    // Validate id — catch std::invalid_argument from Identifier constructor.
+    std::optional<MemoryId> memoryId;
+    try {
+        memoryId = MemoryId{id};
+    } catch (const std::invalid_argument&) {
+        // For reconstitute, we don't return an error — just use a placeholder.
+        memoryId = MemoryId{"invalid"};
+    }
+
+    // Validate owner_id.
+    std::optional<EntityId> ownerId;
+    try {
+        ownerId = EntityId{std::move(owner_id)};
+    } catch (const std::invalid_argument&) {
+        ownerId = EntityId{"invalid"};
+    }
+
+    return MemoryRecord(*memoryId, kind, origin, status, text, confidence, importance,
+                        sensitivity, visibility, *ownerId, createdAt, updatedAt,
+                        observedAt, std::move(temporalScope), std::move(attributesJson), schemaVersion);
 }
 
 MemoryResult<void> MemoryRecord::transitionTo(MemoryStatus target,
                                               MemoryTimestamp updatedAt) {
+    // Идемпотентный повторный переход в тот же статус разрешён для любого статуса.
+    // Это позволяет безопасно повторять операции без риска ошибки "invalid
+    // status transition" при повторных вызовах с тем же timestamp.
+    if (status_ == target) {
+        if (updatedAt < updatedAt_) {
+            return MemoryError{MemoryErrorCode::InvalidArgument,
+                               "MemoryRecord: updatedAt must not be earlier than current updatedAt"};
+        }
+        updatedAt_ = updatedAt;
+        return MemoryResult<void>{};
+    }
+
     if (updatedAt < updatedAt_) {
         return MemoryError{MemoryErrorCode::InvalidArgument,
                            "MemoryRecord: updatedAt must not be earlier than current updatedAt"};
     }
 
-    // Идемпотентный повторный переход в текущий статус.
-    if (status_ == target) {
-        updatedAt_ = updatedAt;
-        return MemoryResult<void>{};
-    }
-
     bool allowed = false;
     switch (status_) {
         case MemoryStatus::Active:
-            allowed = (target == MemoryStatus::Superseded ||
+            allowed = (target == MemoryStatus::Active ||
+                       target == MemoryStatus::Superseded ||
                        target == MemoryStatus::Retracted ||
                        target == MemoryStatus::Archived);
             break;

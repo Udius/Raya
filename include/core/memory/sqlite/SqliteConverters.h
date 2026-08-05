@@ -7,6 +7,8 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <vector>
+#include <cstring>
 
 namespace memory::sqlite {
 
@@ -32,6 +34,7 @@ inline memory::MemoryTimestamp msToTimestamp(std::int64_t ms) {
 // MemoryKind
 inline const char* toString(memory::MemoryKind v) {
     switch (v) {
+        case memory::MemoryKind::Unknown:      return "Unknown";
         case memory::MemoryKind::Fact:         return "Fact";
         case memory::MemoryKind::Event:        return "Event";
         case memory::MemoryKind::Preference:   return "Preference";
@@ -41,12 +44,13 @@ inline const char* toString(memory::MemoryKind v) {
         case memory::MemoryKind::Hypothesis:   return "Hypothesis";
         case memory::MemoryKind::Decision:     return "Decision";
     }
-    return "Fact";
+    return "Unknown";
 }
 
 inline std::optional<memory::MemoryKind> parseMemoryKind(const char* s) {
     if (!s) return std::nullopt;
     std::string str(s);
+    if (str == "Unknown")      return memory::MemoryKind::Unknown;
     if (str == "Fact")         return memory::MemoryKind::Fact;
     if (str == "Event")        return memory::MemoryKind::Event;
     if (str == "Preference")   return memory::MemoryKind::Preference;
@@ -118,6 +122,25 @@ inline std::optional<memory::Sensitivity> parseSensitivity(const char* s) {
     if (str == "Ordinary")     return memory::Sensitivity::Ordinary;
     if (str == "Personal")     return memory::Sensitivity::Personal;
     if (str == "Confidential") return memory::Sensitivity::Confidential;
+    return std::nullopt;
+}
+
+// Visibility
+inline const char* toString(memory::Visibility v) {
+    switch (v) {
+        case memory::Visibility::OwnerOnly:      return "OwnerOnly";
+        case memory::Visibility::SharedKnowledge: return "SharedKnowledge";
+        case memory::Visibility::RayaOnly:       return "RayaOnly";
+    }
+    return "OwnerOnly";
+}
+
+inline std::optional<memory::Visibility> parseVisibility(const char* s) {
+    if (!s) return std::nullopt;
+    std::string str(s);
+    if (str == "OwnerOnly")       return memory::Visibility::OwnerOnly;
+    if (str == "SharedKnowledge") return memory::Visibility::SharedKnowledge;
+    if (str == "RayaOnly")        return memory::Visibility::RayaOnly;
     return std::nullopt;
 }
 
@@ -261,4 +284,30 @@ inline std::optional<std::int64_t> columnNullableInt64(sqlite3_stmt* stmt, int c
     return sqlite3_column_int64(stmt, col);
 }
 
+
+// ---------------------------------------------------------------------------
+// BLOB helpers for embedding vectors (fixed size: 3072 floats = 12288 bytes).
+// ---------------------------------------------------------------------------
+
+inline void bindBlob(sqlite3_stmt* stmt, int index,
+                     const std::vector<float>& blob) {
+    if (!blob.empty()) {
+        sqlite3_bind_blob(stmt, index, 
+                          reinterpret_cast<const unsigned char*>(blob.data()),
+                          static_cast<int>(blob.size() * sizeof(float)),
+                          SQLITE_TRANSIENT);
+    }
+}
+
+inline std::optional<std::vector<float>> columnBlobVector(sqlite3_stmt* stmt, int col) {
+    const void* data = sqlite3_column_blob(stmt, col);
+    int bytes = sqlite3_column_bytes(stmt, col);
+    if (data == nullptr || bytes == 0) {
+        return std::nullopt;
+    }
+    std::vector<float> result;
+    result.resize(bytes / sizeof(float));
+    std::memcpy(result.data(), data, bytes);
+    return result;
+}
 } // namespace memory::sqlite

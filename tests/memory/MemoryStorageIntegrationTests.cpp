@@ -54,12 +54,14 @@ struct TestDb {
 // Helper: create a valid MemoryRecord.
 // ---------------------------------------------------------------------------
 static mem::MemoryRecord makeRec(const std::string& id,
-                                 const std::string& text = "Test memory") {
+                                  const std::string& text = "Test memory") {
     auto now = std::chrono::system_clock::now();
     auto res = mem::MemoryRecord::create(
-        mem::MemoryId(id), mem::MemoryKind::Fact,
+        id, mem::MemoryKind::Fact,
         mem::MemoryOrigin::UserStatement, text,
-        0.5f, 0.5f, mem::Sensitivity::Ordinary, now, now,
+        0.5f, 0.5f, mem::Sensitivity::Ordinary,
+        mem::Visibility::OwnerOnly, "user-1",
+        now, now, now,
         std::nullopt, "{}", 1);
     return res.value();
 }
@@ -440,14 +442,15 @@ TEST(MemoryIntegration, SupersedeMemoryRollsBackOnFailure) {
     // Create a replacement with whitespace-only text via reconstitute.
     // This bypasses domain validation but will fail at the DB trigger level.
     auto wsReplacement = mem::MemoryRecord::reconstitute(
-        mem::MemoryId("new-2"),
+        "new-2",
         mem::MemoryKind::Fact,
         mem::MemoryOrigin::UserStatement,
         mem::MemoryStatus::Active,
         "   ",  // whitespace-only — will be rejected by the trigger
         0.5f, 0.5f,
         mem::Sensitivity::Ordinary,
-        now, now,
+        mem::Visibility::OwnerOnly, "user-1",
+        now, now, now,
         std::nullopt,
         "{}", 1);
 
@@ -500,13 +503,14 @@ TEST(MemoryIntegration, ConnectionUsableAfterRollback) {
 
     // Attempt a failing supersede.
     auto wsReplacement = mem::MemoryRecord::reconstitute(
-        mem::MemoryId("new-3"),
+        "new-3",
         mem::MemoryKind::Fact,
         mem::MemoryOrigin::UserStatement,
         mem::MemoryStatus::Active,
         "   ", 0.5f, 0.5f,
         mem::Sensitivity::Ordinary,
-        now, now,
+        mem::Visibility::OwnerOnly, "user-1",
+        now, now, now,
         std::nullopt, "{}", 1);
 
     auto supersedeRes = facade.supersedeMemory(wsReplacement,
@@ -540,13 +544,14 @@ TEST(MemoryIntegration, OriginalErrorPreservedAfterRollback) {
 
     auto now = std::chrono::system_clock::now();
     auto wsReplacement = mem::MemoryRecord::reconstitute(
-        mem::MemoryId("new-4"),
+        "new-4",
         mem::MemoryKind::Fact,
         mem::MemoryOrigin::UserStatement,
         mem::MemoryStatus::Active,
         "   ", 0.5f, 0.5f,
         mem::Sensitivity::Ordinary,
-        now, now,
+        mem::Visibility::OwnerOnly, "user-1",
+        now, now, now,
         std::nullopt, "{}", 1);
 
     auto supersedeRes = facade.supersedeMemory(wsReplacement,

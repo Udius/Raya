@@ -26,9 +26,10 @@ MemoryResult<void> SqliteMemoryRecordRepository::save(const MemoryRecord& record
     const char* sql =
         "INSERT INTO memory_records "
         "(id, kind, origin, status, text, confidence, importance, sensitivity, "
-        " created_at, updated_at, temporal_start, temporal_end, "
-        " temporal_precision, attributes_json, schema_version) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+        " visibility, owner_id, created_at, updated_at, observed_at, "
+        " temporal_start, temporal_end, temporal_precision, "
+        " attributes_json, schema_version) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
         "ON CONFLICT(id) DO UPDATE SET "
         " kind = excluded.kind,"
         " origin = excluded.origin,"
@@ -37,7 +38,9 @@ MemoryResult<void> SqliteMemoryRecordRepository::save(const MemoryRecord& record
         " confidence = excluded.confidence,"
         " importance = excluded.importance,"
         " sensitivity = excluded.sensitivity,"
+        " visibility = excluded.visibility,"
         " updated_at = excluded.updated_at,"
+        " observed_at = excluded.observed_at,"
         " temporal_start = excluded.temporal_start,"
         " temporal_end = excluded.temporal_end,"
         " temporal_precision = excluded.temporal_precision,"
@@ -61,8 +64,11 @@ MemoryResult<void> SqliteMemoryRecordRepository::save(const MemoryRecord& record
     sqlite3_bind_double(stmt.raw(), idx++, static_cast<double>(record.confidence()));
     sqlite3_bind_double(stmt.raw(), idx++, static_cast<double>(record.importance()));
     sqlite3_bind_text(stmt.raw(), idx++, toString(record.sensitivity()), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt.raw(), idx++, toString(record.visibility()), -1, SQLITE_TRANSIENT);
+    bindText(stmt.raw(), idx++, record.owner_id().value());
     sqlite3_bind_int64(stmt.raw(), idx++, timestampToMs(record.createdAt()));
     sqlite3_bind_int64(stmt.raw(), idx++, timestampToMs(record.updatedAt()));
+    sqlite3_bind_int64(stmt.raw(), idx++, timestampToMs(record.observed_at()));
 
     const auto& ts = record.temporalScope();
     if (ts) {
@@ -98,7 +104,8 @@ SqliteMemoryRecordRepository::findById(const MemoryId& id) {
     const char* sql =
         "SELECT id, kind, origin, status, text, confidence, importance, "
         "sensitivity, created_at, updated_at, temporal_start, temporal_end, "
-        "temporal_precision, attributes_json, schema_version "
+        "temporal_precision, attributes_json, schema_version, visibility, "
+        "owner_id, observed_at "
         "FROM memory_records WHERE id = ?;";
 
     int rc = sqlite3_prepare_v2(db_.raw(), sql, -1, &raw, nullptr);
@@ -232,10 +239,25 @@ std::optional<MemoryRecord> SqliteMemoryRecordRepository::readRecord(sqlite3_stm
     std::uint32_t schemaVersion =
         static_cast<std::uint32_t>(sqlite3_column_int(stmt, 14));
 
+    auto visRaw = columnNullableText(stmt, 15);
+    std::optional<memory::Visibility> visibilityOpt;
+    if (visRaw) {
+        visibilityOpt = parseVisibility(visRaw->c_str());
+    }
+    if (!visibilityOpt) {
+        return std::nullopt;
+    }
+
+    const unsigned char* ownerIdText = sqlite3_column_text(stmt, 16);
+    if (!ownerIdText) return std::nullopt;
+    EntityId owner_id(reinterpret_cast<const char*>(ownerIdText));
+
+    auto observedAt = msToTimestamp(sqlite3_column_int64(stmt, 17));
+
     return MemoryRecord::reconstitute(
-        id, *kind, *origin, *status, text, confidence, importance,
-        *sensitivity, createdAt, updatedAt, temporalScope,
-        attributesJson, schemaVersion);
+        id.value(), *kind, *origin, *status, text, confidence, importance,
+        *sensitivity, *visibilityOpt, owner_id.value(), createdAt, updatedAt,
+        observedAt, temporalScope, attributesJson, schemaVersion);
 }
 
 } // namespace memory::sqlite

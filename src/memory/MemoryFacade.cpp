@@ -6,15 +6,37 @@ MemoryFacade::MemoryFacade(IMemoryRecordRepository& recordRepository,
                            IMemoryEvidenceRepository& evidenceRepository,
                            IMemoryEntityLinkRepository& entityLinkRepository,
                            IMemoryLinkRepository& linkRepository,
-                           TransactionRunner transactionRunner)
+                           TransactionRunner transactionRunner,
+                           EmbeddingService* embeddingService)
     : recordRepository_(recordRepository)
     , evidenceRepository_(evidenceRepository)
     , entityLinkRepository_(entityLinkRepository)
     , linkRepository_(linkRepository)
-    , transactionRunner_(std::move(transactionRunner)) {}
+    , transactionRunner_(std::move(transactionRunner))
+    , embeddingService_(embeddingService) {}
 
 MemoryResult<void> MemoryFacade::createMemory(MemoryRecord record) {
-    return recordRepository_.save(record);
+    // 1. Сохраняем запись памяти.
+    auto saveRes = recordRepository_.save(record);
+    if (!saveRes.ok()) {
+        return saveRes;
+    }
+
+    // 2. Если EmbeddingService подключён, генерируем и сохраняем embedding.
+    //    Ошибка генерации embedding не блокирует сохранение записи —
+    //    запись остаётся доступной для лексического поиска.
+    if (embeddingService_) {
+        auto embedRes = embeddingService_->generateAndStore(
+            record.id(), record.text());
+        if (!embedRes.ok()) {
+            // Warning-level лог: запись сохранена, но без embedding.
+            // Вызыватель (например, LLMMessageHandler) должен залогировать
+            // эту ошибку на уровне warn, а не error.
+            (void)embedRes.error(); // ignored — embedding is optional
+        }
+    }
+
+    return MemoryResult<void>{};
 }
 
 MemoryResult<std::optional<MemoryRecord>>
@@ -76,7 +98,7 @@ MemoryResult<void> MemoryFacade::archiveMemory(const MemoryId& id,
 
 MemoryResult<void> MemoryFacade::supersedeMemory(const MemoryRecord& replacement,
                                                  const MemoryId& replacedId,
-                                                 MemoryTimestamp updatedAt) {
+                                                 const MemoryTimestamp updatedAt) {
     // 1. Получить старую запись (чтение — вне транзакции).
     auto found = recordRepository_.findById(replacedId);
     if (!found.ok()) {

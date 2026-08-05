@@ -51,6 +51,7 @@ using ExternalRef = Identifier<ExternalRefTag>;
 // ---------------------------------------------------------------------------
 
 enum class MemoryKind {
+    Unknown,
     Fact,
     Event,
     Preference,
@@ -80,6 +81,12 @@ enum class Sensitivity {
     Ordinary,
     Personal,
     Confidential
+};
+
+enum class Visibility {
+    OwnerOnly,
+    SharedKnowledge,
+    RayaOnly
 };
 
 enum class EvidenceType {

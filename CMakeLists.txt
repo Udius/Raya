@@ -70,6 +70,14 @@ target_link_libraries(telegram
     pthread
 )
 
+add_library(embedding
+    src/EmbeddingClient.cpp
+)
+target_include_directories(embedding PUBLIC include)
+target_link_libraries(embedding
+    ${CURL_LIBRARIES}
+)
+
 add_library(core
     src/AgentMainLoop.cpp
     src/EchoMessageHandler.cpp
@@ -80,14 +88,13 @@ add_library(core
     src/BuiltInTools.cpp
     src/UserOutput.cpp
     src/SelfModelManager.cpp
-    src/EmbeddingClient.cpp
-    src/SelfModelManager.cpp
     src/AuthFlow.cpp
     src/PriorityResolver.cpp
 )
 
 target_include_directories(core PUBLIC include)
 target_link_libraries(core
+    embedding
     telegram
     config
     memory
@@ -105,6 +112,7 @@ target_link_libraries(config
 add_library(memory
     src/memory/MemoryRecord.cpp
     src/memory/MemoryFacade.cpp
+    src/memory/MemoryExtractor.cpp
     src/memory/sqlite/SqliteDatabase.cpp
     src/memory/sqlite/Transaction.cpp
     src/memory/sqlite/MigrationRunner.cpp
@@ -114,10 +122,12 @@ add_library(memory
     src/memory/sqlite/SqliteMemoryEvidenceRepository.cpp
     src/memory/sqlite/SqliteMemoryEntityLinkRepository.cpp
     src/memory/sqlite/SqliteMemoryLinkRepository.cpp
-    src/memory/sqlite/SqliteMemoryRetriever.cpp
+    src/memory/sqlite/SqliteRetrievalEngine.cpp
+    src/memory/EmbeddingService.cpp
+    src/memory/sqlite/SqliteMemoryEmbeddingRepository.cpp
 )
 target_include_directories(memory PUBLIC include)
-target_link_libraries(memory PRIVATE SQLite::SQLite3)
+target_link_libraries(memory PRIVATE SQLite::SQLite3 embedding)
 
 # ------------------------------------------------------------------
 # 5. Исполняемый файл приложения
@@ -224,23 +234,59 @@ target_link_libraries(memory_retriever_tests
 add_test(NAME memory_retriever_tests COMMAND memory_retriever_tests)
 
 # ------------------------------------------------------------------
-# 10. Memory LLM handler integration tests
+# 10. Retrieval Engine Tests (new IMemoryRetriever interface)
 # ------------------------------------------------------------------
-add_executable(memory_llm_handler_tests
-    tests/memory/MemoryLLMHandlerTests.cpp
+add_executable(retrieval_engine_tests
+    tests/memory/RetrievalEngineTests.cpp
 )
-target_include_directories(memory_llm_handler_tests PRIVATE include)
-target_link_libraries(memory_llm_handler_tests
-    core
+target_include_directories(retrieval_engine_tests PRIVATE include)
+target_link_libraries(retrieval_engine_tests
     memory
+    SQLite::SQLite3
     GTest::gtest
     GTest::gtest_main
-    ${CURL_LIBRARIES}
 )
-add_test(NAME memory_llm_handler_tests COMMAND memory_llm_handler_tests)
+add_test(NAME retrieval_engine_tests COMMAND retrieval_engine_tests)
 
 # ------------------------------------------------------------------
-# 11. E2E CLI utility — memory database operations
+# 12. Memory unit tests (MemoryRecord, MemoryLink, MemoryFacade, MemoryExtractor, EmbeddingService)
+# ------------------------------------------------------------------
+add_executable(memory_unit_tests
+    tests/memory/MemoryRecordTests.cpp
+    tests/memory/MemoryLinkTests.cpp
+    tests/memory/MemoryFacadeTests.cpp
+    tests/memory/MemoryExtractorTests.cpp
+    tests/memory/EmbeddingServiceTests.cpp
+)
+target_include_directories(memory_unit_tests PRIVATE include)
+target_link_libraries(memory_unit_tests
+    memory
+    embedding
+    ${OPENSSL_LIBRARIES}
+    GTest::gtest
+    GTest::gtest_main
+)
+add_test(NAME memory_unit_tests COMMAND memory_unit_tests)
+
+# ------------------------------------------------------------------
+# 13. E2E CLI utility — memory database operations
+# ------------------------------------------------------------------
+# This is NOT a CTest target. It is a standalone operator's tool
+# for preparing a dedicated test database, adding records, and
+# performing read-only retrieval.
+#
+# Usage:
+#   ./memory_e2e init /tmp/e2e_test.db
+#   ./memory_e2e add /tmp/e2e_test.db "Пользователь предпочитает кофе латте" preference ordinary
+#   ./memory_e2e retrieve /tmp/e2e_test.db "Какой кофе я предпочитаю" 5
+#   ./memory_e2e count /tmp/e2e_test.db
+# ------------------------------------------------------------------
+# ------------------------------------------------------------------
+# 11. Phase 2 Retrieval Tests — REMOVED (old IMemoryRetriever interface)
+# ------------------------------------------------------------------
+
+# ------------------------------------------------------------------
+# 14. E2E CLI utility — memory database operations
 # ------------------------------------------------------------------
 # This is NOT a CTest target. It is a standalone operator's tool
 # for preparing a dedicated test database, adding records, and
@@ -255,6 +301,7 @@ add_test(NAME memory_llm_handler_tests COMMAND memory_llm_handler_tests)
 add_executable(memory_e2e src/memory_e2e.cpp)
 target_include_directories(memory_e2e PRIVATE include)
 target_link_libraries(memory_e2e
+    embedding
     memory
     config
     ${CURL_LIBRARIES}

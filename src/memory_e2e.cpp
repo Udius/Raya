@@ -120,14 +120,15 @@ static int cmdAdd(const std::string& dbPath, const std::string& text,
         now.time_since_epoch()).count();
 
     auto record = MemoryRecord::create(
-        MemoryId("e2e-" + std::to_string(timestamp)),
+        "e2e-" + std::to_string(timestamp),
         parseKind(kindStr),
         MemoryOrigin::UserStatement,
         text,
         0.85f,
         0.5f,
         parseSensitivity(sensStr),
-        now, now,
+        Visibility::OwnerOnly, "user-1",
+        now, now, now,
         std::nullopt,
         "{}",
         1
@@ -161,24 +162,20 @@ static int cmdRetrieve(const std::string& dbPath, const std::string& query,
     }
     auto& storage = *storageRes.value();
 
-    auto res = storage.retriever().retrieve(query, maxResults, 4000);
+    auto res = storage.retriever().retrieve(query, EntityId("user-1"));
     if (!res.ok()) {
         std::cerr << "ERROR: " << res.error().message << std::endl;
         return 1;
     }
 
     auto& ctx = res.value();
-    std::cout << "Retrieved " << ctx.items.size() << " record(s):" << std::endl;
-    for (const auto& item : ctx.items) {
-        std::cout << "  - [" << kindToString(item.kind)
-                  << "] " << item.text
-                  << " (conf=" << item.confidence
-                  << ", imp=" << item.importance
-                  << ", sens=" << sensitivityToString(item.sensitivity)
+    std::cout << "Retrieved " << ctx.candidates.size() << " record(s):" << std::endl;
+    for (const auto& cand : ctx.candidates) {
+        std::cout << "  - [" << kindToString(cand.kind)
+                  << "] " << cand.text
+                  << " (conf=" << cand.confidence
+                  << ", imp=" << cand.importance
                   << ")" << std::endl;
-    }
-    if (ctx.truncated) {
-        std::cout << "  (truncated)" << std::endl;
     }
     return 0;
 }
@@ -195,13 +192,13 @@ static int cmdCount(const std::string& dbPath) {
     }
     auto& storage = *storageRes.value();
 
-    auto res = storage.retriever().retrieve("", 1000000, 4000);
+    auto res = storage.retriever().retrieve("", EntityId("user-1"));
     if (!res.ok()) {
         std::cerr << "ERROR: " << res.error().message << std::endl;
         return 1;
     }
 
-    std::cout << "Total retrievable records: " << res.value().items.size() << std::endl;
+    std::cout << "Total retrievable records: " << res.value().candidates.size() << std::endl;
     return 0;
 }
 

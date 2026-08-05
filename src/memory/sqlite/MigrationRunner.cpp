@@ -128,6 +128,11 @@ MigrationResult runMigrations(Database& db) {
             return result;
         }
 
+        // Invalidate SQLite's internal schema cache so that subsequent
+        // prepared statements re-read the (possibly recreated) table
+        // definitions. Critical for migrations that do RENAME + CREATE.
+        db.invalidateSchemaCache();
+
         result.appliedVersion = m.version;
     }
 

@@ -71,6 +71,9 @@ sudo apt install libsqlite3-dev
 | `sqlite/SqliteMemoryEvidenceRepository.h` / `.cpp` | Реализация `IMemoryEvidenceRepository`. |
 | `sqlite/SqliteMemoryEntityLinkRepository.h` / `.cpp` | Реализация `IMemoryEntityLinkRepository`. |
 | `sqlite/SqliteMemoryLinkRepository.h` / `.cpp` | Реализация `IMemoryLinkRepository`. |
+| `sqlite/SqliteMemoryEmbeddingRepository.h` / `.cpp` | Реализация `IMemoryEmbeddingRepository` — хранит embedding-векторы как BLOB (3072 float = 12288 байт) в таблице `memory_embeddings`. |
+| `EmbeddingService.h` / `EmbeddingService.cpp` | Мост между `EmbeddingClient` и `IMemoryEmbeddingRepository`: генерация и сохранение embedding. |
+| `IMemoryEmbeddingRepository.h` | Абстрактный интерфейс репозитория embedding-векторов (`saveEmbedding`, `findEmbedding`). |
 
 ### Схема базы данных
 
@@ -134,6 +137,15 @@ PRIMARY KEY: `(memory_id, entity_id, role)`.
 
 Индекс: `idx_memory_evidence_memory`.
 
+**Таблица `memory_embeddings`:**
+
+| Колонна | Тип | Ограничения |
+| --- | --- | --- |
+| `memory_id` | TEXT | PRIMARY KEY NOT NULL, FK → memory_records(id) ON DELETE CASCADE |
+| `embedding` | BLOB | NOT NULL, ровно 12288 байт (3072 × sizeof(float)) |
+
+Сервис embeddings генерирует вектор через `EmbeddingClient` и сохраняет его в этой таблице. Каскадное удаление обеспечивает согласованность: при удалении записи памяти её embedding удаляется автоматически.
+
 **Таблица `schema_migrations`:**
 
 | Колонна | Тип | Ограничения |
@@ -173,6 +185,8 @@ PRIMARY KEY: `(memory_id, entity_id, role)`.
    SQLite не умеет `ALTER TABLE ADD CHECK`, поэтому используется
    `BEFORE INSERT` триггер; он также срабатывает для UPSERT
    (`INSERT ... ON CONFLICT DO UPDATE`).
+10. Migration 005 создаёт таблицу `memory_embeddings` для хранения
+    embedding-векторов: `CREATE TABLE memory_embeddings (memory_id TEXT PRIMARY KEY, embedding BLOB NOT NULL, FOREIGN KEY (memory_id) REFERENCES memory_records(id) ON DELETE CASCADE)`.
 
 ### Способ создания репозиториев
 
@@ -197,13 +211,15 @@ memory::sqlite::SqliteMemoryLinkRepository       linkRepo(db);
 make -j$(nproc) memory
 
 # Сборка тестов
-make -j$(nproc) memory_storage_tests memory_integration_tests
+make -j$(nproc) memory_storage_tests memory_integration_tests memory_retriever_tests retrieval_engine_tests
 
 # Запуск всех тестов памяти
 ctest -R memory --output-on-failure
 # или напрямую:
 ./memory_storage_tests
 ./memory_integration_tests
+./memory_retriever_tests
+./retrieval_engine_tests
 ```
 
 ### Характеристики текущей версии
@@ -211,7 +227,6 @@ ctest -R memory --output-on-failure
 - `supersedeMemory()` **атомарна** — все три записи (replacement, link, updateStatus) выполняются в одной транзакции через `TransactionRunner`, внедрённый в фасад.
 - `readRecord()` защитно отклоняет строки с пустым или whitespace-only `text` (возвращает `RepositoryFailure`), чтобы не восстанавливать некорректный объект.
 - Нет потокобезопасности — требуется внешняя синхронизация для параллельного доступа.
-- Нет FTS, embeddings, retrieval.
 - Не подключён к `AgentMainLoop` или `LLMMessageHandler`.
 - Нет удаления записей через интерфейс репозитория (только cascade через SQL).
 - `save()` использует UPSERT (`INSERT ... ON CONFLICT(id) DO UPDATE`) — повторное сохранение с тем же PK выполняет in-place UPDATE, не удаляя каскадно дочерние связи (links, evidence, entity-links). `created_at` намеренно исключён из update-set (иммутабелен).
@@ -238,10 +253,21 @@ db_path = "./data/memory.db"
 
 ### Composition root
 
-Сборка стека Memory происходит в `main.cpp` (строки 90–100):
+Сборка стека Memory происходит в `main.cpp`:
 
 ```cpp
-auto memoryStorageRes = memory::sqlite::MemoryStorage::open(cfg.memory.db_path);
+// Инициализация EmbeddingClient (опционально).
+std::shared_ptr<EmbeddingClient> embeddingClient;
+if (!cfg.additional_llm.embedding_endpoint.empty()) {
+    embeddingClient = std::make_shared<EmbeddingClient>(embEndpoint);
+}
+
+auto memoryStorageRes = memory::sqlite::MemoryStorage::open(
+    cfg.memory.db_path,
+    embeddingClient,
+    cfg.memory.retrieval.alpha,
+    cfg.memory.retrieval.top_k_vector
+);
 if (!memoryStorageRes.ok()) {
     logger->error("Failed to initialize Memory storage: "
                   + memoryStorageRes.error().message);
@@ -255,7 +281,10 @@ auto& memoryFacade = memoryStorageRes.value()->facade();
 2. Открытие `Database` (SQLite-соединение) — применяются PRAGMA.
 3. Запуск `MigrationRunner` — все миграции применяются в порядке возрастания версий.
 4. Создание четырёх SQLite-репозиториев (получают ссылку на `Database`).
-5. Создание `MemoryFacade` (получает ссылки на репозитории и `TransactionRunner`).
+5. Создание `SqliteMemoryEmbeddingRepository` (если embeddingClient предоставлен).
+6. Создание `EmbeddingService` (если embeddingClient предоставлен) — мост между клиентом и репозиторием.
+7. Создание `MemoryFacade` (получает ссылки на репозитории, `TransactionRunner` и `EmbeddingService`).
+8. Создание `SqliteRetrievalEngine` (гибридный поиск: FTS5 + cosine similarity).
 
 **Порядок времени жизни (RAII):**
 1. `Database` (соединение) — создаётся первым, уничтожается последним (`db_` — первый член класса).
@@ -300,32 +329,85 @@ auto& memoryFacade = memoryStorageRes.value()->facade();
 
 PRAGMA не размазаны по репозиториям и не меняются без технической необходимости.
 
+## Векторный поиск (Retrieval)
+
+### Архитектура
+
+```
+EmbeddingClient (HTTP-клиент к embedding-сервису)
+    ↓ embed(text) → vector<float>
+EmbeddingService (мост)
+    ↓ generateAndStore(memoryId, text)
+IMemoryEmbeddingRepository (интерфейс)
+    ↓ saveEmbedding(memoryId, embedding)
+SqliteMemoryEmbeddingRepository (SQLite-реализация)
+    ↓ INSERT INTO memory_embeddings (memory_id, BLOB)
+```
+
+### Гибридный поиск
+
+`SqliteRetrievalEngine` реализует гибридный retrieval, объединяя два канала:
+
+1. **Лексический канал (FTS5):** полнотекстовый поиск по `memory_records_fts` с ранжированием FTS5 rank. Применяется политика доступа (OwnerOnly + SharedKnowledge).
+2. **Семантический канал:** генерация embedding запроса через `EmbeddingService` → cosine similarity со всеми активными embedding → top-K по sim.
+
+**Мержинг:**
+- Кандидаты из обоих каналов объединяются по `memory_id`.
+- scores нормализуются через min-max normalization.
+- Гибридный score: `alpha * lexical_score + (1 - alpha) * semantic_score`.
+- Режим определяется автоматически: `Hybrid` / `LexicalOnly` / `SemanticOnly` / `EmptyQuery` / `Unavailable`.
+
+**Конфигурация:**
+
+| Параметр | Тип | По умолчанию | Описание |
+| --- | --- | --- | --- |
+| `memory.retrieval.alpha` | double | 0.5 | Вес лексического канала [0, 1]. 0 = только семантика, 1 = только лексика. |
+| `memory.retrieval.top_k_vector` | int | 30 | Количество семантических кандидатов для рассмотрения. |
+
+В `config.toml`:
+
+```toml
+[memory.retrieval]
+enabled = true
+max_results = 5
+max_context_chars = 4000
+alpha = 0.5
+top_k_vector = 30
+```
+
+### Graceful degradation
+
+- Если `EmbeddingClient` не настроен → режим `LexicalOnly` (только FTS5).
+- Если генерация embedding падает с ошибкой → fallback в `LexicalOnly`.
+- Если FTS5 недоступна → режим `Unavailable`.
+- Embedding является опциональным: запись сохраняется даже если генерация embedding не удалась.
+
 ## Что намеренно не реализовано
 
-- Векторное хранилище и embeddings.
-- Retrieval и ранжирование.
 - LLM-вызовы и извлечение памяти из сообщений (extraction).
 - Потокобезопасность — требует внешней синхронизации.
 - Автоматическое сохранение диалогов как воспоминаний.
 - Автоматическое извлечение фактов из сообщений.
+- Пагинация и cursor-based retrieval.
+- Приоритизация и decay-функции для устаревания воспоминаний.
 
 ## Текущее состояние интеграции с агентом
 
 Memory Storage **полностью инициализируется** в `main.cpp` как инфраструктура приложения,
+`RetrievalEngine` подключён к `LLMMessageHandler` через `IMemoryRetriever*`,
 но **не подключён к обработке сообщений** и **не влияет на ответы Раи**:
 
 - Факты из диалога автоматически не извлекаются.
 - Сообщения автоматически не сохраняются как воспоминания.
-- Retrieval перед ответом не выполняется.
+- Retrieval перед ответом не выполняется (retrieverPtr может быть nullptr).
 - Воспоминания не добавляются в контекст LLM.
 - `MemoryFacade` не передан в `LLMMessageHandler`.
-- `EmbeddingClient` не связан с Memory Storage.
-- `LLMMessageHandler` не содержит ссылок на Memory Storage или SQLite-типы.
 
 ## Направление дальнейшего развития
 
 1. **Extraction** — извлечение воспоминаний из сообщений и взаимодействий.
-2. **Retrieval** — поиск, ранжирование и подготовка памяти для агента (векторное хранилище, embeddings).
+2. **Полная интеграция retrieval** — вызов гибридного поиска перед ответом LLM, добавление контекста в prompt.
 3. **Интеграция с агентом** — подключение к `AgentMainLoop`/`LLMMessageHandler`.
 4. **Автоматическое сохранение диалогов**.
 5. **Потокобезопасность** — внешняя синхронизация для параллельного доступа.
+6. **Приоритизация** — decay-функции,重要性-Weighting, temporal relevance.

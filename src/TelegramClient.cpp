@@ -40,6 +40,7 @@ void TelegramClient::setLogger(std::shared_ptr<common::ILogger> logger) {
 // Подключение / отключение
 // ------------------------------------------------------------------
 AFuture<void> TelegramClient::connect(const TdConfig& config) {
+    logger_->info("TelegramClient::connect() starting");
     std::lock_guard<std::mutex> lock(reconnect_mutex_);
     if (running_.load()) {
         throw std::logic_error("Already connected");
@@ -54,20 +55,27 @@ AFuture<void> TelegramClient::connect(const TdConfig& config) {
     connectCompletePromise_ = std::make_shared<std::promise<void>>();
     connectCompleteFuture_ = connectCompletePromise_->get_future();
 
+    logger_->info("TelegramClient: creating ClientManager");
     clientManager_ = std::make_unique<td::ClientManager>();
     clientId_ = clientManager_->create_client_id();
 
     running_ = true;
+    logger_->info("TelegramClient: starting receive thread");
     receiverThread_ = std::thread(&TelegramClient::runReceiveLoop, this);
 
+    logger_->info("TelegramClient: calling initTdLib");
     initTdLib(config);
+    logger_->info("TelegramClient: initTdLib completed, returning async future");
 
     return std::async(std::launch::async, [this]() {
         // Ожидаем 10 секунд: сеть Ready + авторизация не LoggedOut
+        logger_->info("TelegramClient: waiting for connection complete (10s timeout)");
         auto status = connectCompleteFuture_.wait_for(std::chrono::seconds(10));
         if (status != std::future_status::ready) {
+            logger_->error("TelegramClient: connection complete timeout after 10s");
             throw std::runtime_error("Connection timeout — no network to Telegram servers");
         }
+        logger_->info("TelegramClient: connection complete received");
     });
 }
 
@@ -104,6 +112,8 @@ AFuture<void> TelegramClient::logout() {
 // Инициализация TDLib
 // ------------------------------------------------------------------
 void TelegramClient::initTdLib(const TdConfig& config) {
+    logger_->info("TDLib: initializing with database directory: " + config.database_directory);
+    
     // Установка уровня логирования (синхронный вызов, безопасен до создания менеджера)
     td::ClientManager::execute(td::td_api::make_object<td::td_api::setLogVerbosityLevel>(1));
 
@@ -121,8 +131,17 @@ void TelegramClient::initTdLib(const TdConfig& config) {
     params->system_version_ = "Linux";
     params->application_version_ = "1.0.0";
 
+    logger_->info("TDLib: sending setTdlibParameters...");
     auto setParamsFuture = sendQueryTyped<td::td_api::ok>(std::move(params));
+    
+    // Таймаут 15 секунд — не ждём ответа бесконечно
+    auto status = setParamsFuture.wait_for(std::chrono::seconds(15));
+    if (status != std::future_status::ready) {
+        logger_->error("TDLib: setTdlibParameters timed out after 15s — network unreachable or proxy needed");
+        throw std::runtime_error("TDLib initialization timeout — check network or proxy settings");
+    }
     setParamsFuture.get();
+    logger_->info("TDLib: setTdlibParameters completed successfully");
 
     // // Настройка прокси (остаётся без изменений)
     // try {
@@ -173,12 +192,14 @@ void TelegramClient::shutdownTdLib() {
 // Поток receive
 // ------------------------------------------------------------------
 void TelegramClient::runReceiveLoop() {
+    logger_->info("TelegramClient: receive loop started");
     while (running_.load()) {
         auto response = clientManager_->receive(1.0);
         if (response.object) {
             processResponse(std::move(response));
         }
     }
+    logger_->info("TelegramClient: receive loop stopped");
 }
 
 // ------------------------------------------------------------------
@@ -198,7 +219,7 @@ AFuture<std::unique_ptr<td::td_api::Object>> TelegramClient::sendQuery(
         pendingRequests_[requestId] = promise;
     }
 
-    logger_->debug("Sending query with request_id=" + std::to_string(requestId));
+    // logger_->debug("Sending query with request_id=" + std::to_string(requestId));
     clientManager_->send(clientId_, requestId, std::move(function));
     return future;
 }
@@ -207,8 +228,8 @@ AFuture<std::unique_ptr<td::td_api::Object>> TelegramClient::sendQuery(
 // Обработка ответов и обновлений
 // ------------------------------------------------------------------
 void TelegramClient::processResponse(td::ClientManager::Response response) {
-    logger_->debug("processResponse: request_id=" + std::to_string(response.request_id) +
-                   ", object=" + (response.object ? "not null" : "null"));
+    // logger_->debug("processResponse: request_id=" + std::to_string(response.request_id) +
+    //                ", object=" + (response.object ? "not null" : "null"));
 
     if (response.request_id == 0) {
         processUpdate(std::move(response.object));
@@ -222,14 +243,14 @@ void TelegramClient::processResponse(td::ClientManager::Response response) {
         pendingRequests_.erase(it);
         lock.unlock();
         promise->set_value(std::unique_ptr<td::td_api::Object>(response.object.release()));
-        logger_->debug("Promise set for request_id=" + std::to_string(response.request_id));
+        //logger_->debug("Promise set for request_id=" + std::to_string(response.request_id));
     } else {
-        logger_->warn("No pending promise for request_id=" + std::to_string(response.request_id));
+        // logger_->warn("No pending promise for request_id=" + std::to_string(response.request_id));
     }
 }
 void TelegramClient::processUpdate(td::td_api::object_ptr<td::td_api::Object> update) {
     int32_t id = update->get_id();
-    logger_->debug("processUpdate: id=" + std::to_string(id));
+    // logger_->debug("processUpdate: id=" + std::to_string(id));
 
     // ---- Сетевое состояние ----
     if (id == td::td_api::updateConnectionState::ID) {

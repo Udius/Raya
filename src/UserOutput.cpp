@@ -1,8 +1,13 @@
 #include "common/UserOutput.h"
 #include <iostream>
 #include <unistd.h>
+#include <sys/stat.h>
 #include <chrono>
 #include <ctime>
+#include <fcntl.h>
+#include <cstring>
+#include <mutex>
+#include <cstdlib>
 
 namespace common {
 
@@ -18,7 +23,8 @@ namespace {
 UserOutput::UserOutput(OutputLevel level)
     : level_(level)
     , useColors_(isatty(STDOUT_FILENO) != 0)
-    , needEmptyLine_(false) {}
+    , needEmptyLine_(false)
+{}
 
 OutputLevel UserOutput::fromString(const std::string& str) {
     if (str == "none") return OutputLevel::None;

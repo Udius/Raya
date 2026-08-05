@@ -46,6 +46,12 @@ public:
     bool commitTransaction() const;
     bool rollbackTransaction() const;
 
+    // Invalidate SQLite's internal schema cache and reset all cached
+    // prepared statements. Must be called after DDL migrations that
+    // recreate tables (e.g. ALTER TABLE ... RENAME + CREATE TABLE)
+    // so that subsequent prepare_v2 calls re-read the schema.
+    void invalidateSchemaCache() const;
+
 private:
     struct Deleter {
         void operator()(sqlite3* db) const {

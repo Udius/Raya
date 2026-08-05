@@ -56,7 +56,9 @@ static toml::value createDefaultConfig() {
         {"retrieval", toml::value(toml::table{
             {"enabled", true},
             {"max_results", 5},
-            {"max_context_chars", 4000}
+            {"max_context_chars", 4000},
+            {"alpha", 0.5},
+            {"top_k_vector", 30}
         })}
     });
 
@@ -122,6 +124,8 @@ Config load(const std::string& path) {
         cfg.memory.retrieval.enabled = true;
         cfg.memory.retrieval.max_results = 5;
         cfg.memory.retrieval.max_context_chars = 4000;
+        cfg.memory.retrieval.alpha = 0.5;
+        cfg.memory.retrieval.top_k_vector = 30;
         if (data.contains("memory")) {
             const auto& mem = data.at("memory");
             if (mem.contains("db_path")) {
@@ -141,6 +145,14 @@ Config load(const std::string& path) {
                     cfg.memory.retrieval.max_context_chars =
                         toml::get<int>(retr.at("max_context_chars"));
                 }
+                if (retr.contains("alpha")) {
+                    cfg.memory.retrieval.alpha =
+                        toml::get<double>(retr.at("alpha"));
+                }
+                if (retr.contains("top_k_vector")) {
+                    cfg.memory.retrieval.top_k_vector =
+                        toml::get<int>(retr.at("top_k_vector"));
+                }
             }
         }
 
@@ -153,6 +165,14 @@ Config load(const std::string& path) {
             if (cfg.memory.retrieval.max_context_chars <= 0) {
                 throw std::runtime_error(
                     "Config: memory.retrieval.max_context_chars must be > 0");
+            }
+            if (cfg.memory.retrieval.alpha < 0.0 || cfg.memory.retrieval.alpha > 1.0) {
+                throw std::runtime_error(
+                    "Config: memory.retrieval.alpha must be in [0, 1]");
+            }
+            if (cfg.memory.retrieval.top_k_vector <= 0) {
+                throw std::runtime_error(
+                    "Config: memory.retrieval.top_k_vector must be > 0");
             }
         }
     } catch (const std::out_of_range& e) {
