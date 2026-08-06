@@ -20,13 +20,12 @@ std::string EchoMessageHandler::handle(const event::Event& event) {
 }
 
 std::future<std::string> EchoMessageHandler::handleBatchAsync(int64_t chatId,
-                                                               const std::vector<std::string>& messages,
-                                                               const std::vector<int64_t>& messageIds) {
+                                                               const std::vector<BatchMessage>& messages) {
     return std::async(std::launch::async, [this, messages]() -> std::string {
         std::string result;
         for (const auto& msg : messages) {
             if (!result.empty()) result += "\n\n";
-            result += "Echo: " + msg;
+            result += "Echo: " + msg.text;
         }
         return result;
     });

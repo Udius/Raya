@@ -279,37 +279,47 @@ void AgentMainLoop::processChat(int64_t chatId) {
     do {
         // Шаг 4: Собираем непрочитанные сообщения
         auto messages = collectUnreadMessages(chatId);
-        
+
         if (messages.empty()) {
             logger_->debug("No unread messages in chat " + std::to_string(chatId));
             break;
         }
-        
-        // Извлекаем тексты и ID сообщений
-        std::vector<std::string> texts;
+
+        std::vector<BatchMessage> batchMsgs;
         std::vector<int64_t> messageIds;
         for (const auto& msg : messages) {
-            texts.push_back(msg.text);
+            BatchMessage bm;
+            bm.text = msg.text;
+            bm.timestamp = std::chrono::system_clock::from_time_t(msg.date);
+            bm.messageId = msg.id;
+            if (msg.senderUserId != 0) {
+                try {
+                    bm.sender = client_->getUser(msg.senderUserId).get();
+                } catch (const std::exception& e) {
+                    logger_->warn("Failed to get user " + std::to_string(msg.senderUserId) + ": " + e.what());
+                }
+            }
+            batchMsgs.push_back(bm);
             messageIds.push_back(msg.id);
         }
 
-        logger_->info("Collected " + std::to_string(texts.size()) + 
-                      " messages from chat " + std::to_string(chatId));
-        
-        // Сохраняем сессию в temp
+        logger_->info("Collected " + std::to_string(batchMsgs.size()) +
+                    " messages from chat " + std::to_string(chatId));
+
+        // Сохраняем сессию в temp (используем messageIds)
         TempData data = loadTempData();
         data.openChats.push_back(chatId);
         data.sessions[chatId] = {messageIds};
         saveTempData(data);
-        
-        // Шаг 5: Запускаем LLM асинхронно (не блокируем процесс)
+
+        // Шаг 5: Запускаем LLM асинхронно с новым форматом
         std::future<std::string> responseFuture;
         try {
-            responseFuture = handler_->handleBatchAsync(chatId, texts, messageIds);
+            responseFuture = handler_->handleBatchAsync(chatId, batchMsgs);
             logger_->debug("LLM processing started asynchronously for chat " + std::to_string(chatId));
         } catch (const std::exception& e) {
             logger_->error("Failed to start LLM processing for chat " + std::to_string(chatId) + 
-                          ": " + std::string(e.what()));
+                        ": " + std::string(e.what()));
             break;
         }
         
@@ -357,25 +367,6 @@ void AgentMainLoop::processChat(int64_t chatId) {
             dataAfter.openChats.clear();
             saveTempData(dataAfter);
         }
-        /*
-        // Шаг 10: Проверяем "втиснувшиеся" сообщения
-        auto newMessages = collectUnreadMessages(chatId);
-        
-        if (!newMessages.empty()) {
-            logger_->info("Found " + std::to_string(newMessages.size()) + 
-                         " insert messages in chat " + std::to_string(chatId));
-            
-            // Добавляем втиснувшиеся с задержкой 6 секунд
-            std::vector<MessageQueue::QueuedMessage> insertMessages;
-            for (const auto& msg : newMessages) {
-                insertMessages.push_back({msg.text, 6.0});
-            }
-            queue->addMessages(insertMessages);
-            hasInsertMessages = true;
-        } else {
-            hasInsertMessages = false;
-        }
-        */
     } while (hasInsertMessages && !shouldStop_.load());
     
     // Выходим из чата: останавливаем очередь и ждём завершения отправки

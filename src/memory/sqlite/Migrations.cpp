@@ -220,6 +220,8 @@ const std::vector<Migration>& registeredMigrations() {
             //   3. Create new table with new schema.
             //   4. Copy all existing rows, filling defaults for new columns.
             //   5. Drop _old table.
+            //   6. Recreate memory_evidence with corrected FK (FK references
+            //      _memory_records_old because the original table was renamed).
             //
             // Defaults:
             //   owner_id   = '' (empty string — must be updated by caller)
@@ -282,6 +284,29 @@ const std::vector<Migration>& registeredMigrations() {
                    sensitivity, created_at, updated_at, temporal_start,
                    temporal_end, temporal_precision, attributes_json, schema_version
             FROM _memory_records_old;
+
+            -- ---------------------------------------------------------------
+            -- Recreate memory_evidence with corrected FK reference.
+            -- The original FK referenced "memory_records" which is now
+            -- "_memory_records_old". We recreate the table with the correct FK.
+            -- ---------------------------------------------------------------
+            DROP TABLE IF EXISTS memory_evidence;
+
+            CREATE TABLE memory_evidence (
+                id          TEXT    PRIMARY KEY NOT NULL,
+                memory_id   TEXT    NOT NULL,
+                type        TEXT    NOT NULL,
+                source_ref  TEXT    NOT NULL,
+                excerpt     TEXT,
+                created_at  INTEGER NOT NULL,
+                FOREIGN KEY (memory_id) REFERENCES memory_records(id)
+                    ON DELETE CASCADE,
+                CHECK (type IN ('Message','Observation','ImportedDocument',
+                               'ModelDerivation','SystemEvent'))
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_memory_evidence_memory
+                ON memory_evidence(memory_id);
 
             -- ---------------------------------------------------------------
             -- Recreate the text_not_empty trigger (lost with old table).

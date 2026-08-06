@@ -53,6 +53,7 @@ public:
     AFuture<void> openChat(int64_t chatId) override;
     AFuture<void> closeChat(int64_t chatId) override;
     AFuture<void> addMessageReaction(int64_t chatId, int64_t messageId, const std::string& reactionType) override;
+    AFuture<UserInfo> getUser(int64_t userId) override;
 
     std::uint64_t addMessageListener(MessageCallback callback) override;
     void removeMessageListener(std::uint64_t listenerId) override;

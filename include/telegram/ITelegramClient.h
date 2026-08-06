@@ -14,6 +14,13 @@
 
 namespace telegram {
 
+struct UserInfo {
+    int64_t id = 0;
+    std::string first_name;
+    std::string last_name;
+    std::string username;
+};
+
 template<typename T>
 using AFuture = std::future<T>; // заглушка, может быть заменена на свой тип с корутинами
 
@@ -58,13 +65,19 @@ public:
     // ----- Получение информации о чате (с unread_count) -----
     virtual AFuture<ChatInfo> getChat(int64_t chatId) = 0;
 
+    // ----- Получение информации о пользователе по его идентификатору -----
+    virtual AFuture<UserInfo> getUser(int64_t userId) = 0;
+
     // ----- Получение списка чатов -----
     virtual AFuture<std::vector<ChatInfo>> getChats(int limit, int offset) = 0;
 
     // ----- Получение истории чата (с ID сообщений) -----
     struct ChatMessage {
-        int64_t id;
+        int64_t id = 0;
         std::string text;
+        // Ноль означает, что отправитель не является пользователем (например, чат или канал).
+        int64_t senderUserId = 0;
+        int64_t date = 0; // Unix-время в секундах.
     };
     virtual AFuture<std::vector<ChatMessage>> getChatHistory(int64_t chatId, int limit) = 0;
 

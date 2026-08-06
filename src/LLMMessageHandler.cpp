@@ -297,27 +297,43 @@ std::string LLMMessageHandler::handleMaxIterationsExceeded(int64_t chatId,
 // ========== Основной публичный метод для массива сообщений (асинхронно) ==========
 
 std::future<std::string> LLMMessageHandler::handleBatchAsync(int64_t chatId, 
-                                                              const std::vector<std::string>& messages,
-                                                              const std::vector<int64_t>& messageIds) {
-    return std::async(std::launch::async, [this, chatId, messages, messageIds]() -> std::string {
-        if (messages.empty()) {
+                                                               const std::vector<BatchMessage>& batchMessages) {
+    return std::async(std::launch::async, [this, chatId, batchMessages]() -> std::string {
+        if (batchMessages.empty()) {
             logger_->debug("LLMMessageHandler::handleBatchAsync called with empty messages");
             return "";
         }
 
-        // Объединяем все сообщения в одно (разделитель — новая строка)
+        // Форматируем вид сообщений.
         std::string combinedText;
-        for (size_t i = 0; i < messages.size(); ++i) {
-            if (i > 0) combinedText += "\n\n";
-            combinedText += messages[i];
+        combinedText += "[ChatId: " + std::to_string(chatId) + "]";
+        for (const auto& msg : batchMessages) {
+            if (!combinedText.empty()) combinedText += "\n\n";
+
+            auto time_t = std::chrono::system_clock::to_time_t(msg.timestamp);
+            std::string timeStr = std::ctime(&time_t);
+            timeStr.pop_back(); // убираем \n
+            std::string senderName = "Unknown";
+            if (msg.sender) {
+                senderName = msg.sender->first_name;
+                if (!msg.sender->last_name.empty()) {
+                    senderName += " " + msg.sender->last_name;
+                }
+                if (senderName.empty()) {
+                    senderName = msg.sender->username;
+                }
+            }
+            combinedText += "[Отправитель: " + senderName + ", " + timeStr + "]\n";
+            combinedText += msg.text;
         }
 
-        logger_->info("LLMMessageHandler::handleBatchAsync: processing " + 
-                      std::to_string(messages.size()) + " messages for chat " + 
+        userOutput_->printGrey("Formated input messages:\n" + combinedText, common::OutputLevel::Deep);
+        logger_->info("LLMMessageHandler::handleBatchAsync: processing " +
+                      std::to_string(batchMessages.size()) + " messages for chat " +
                       std::to_string(chatId));
 
         // Создаём временное событие для обработки через существующую логику
-        event::TelegramMessage tempMsg{chatId, messageIds.empty() ? 0 : messageIds[0], combinedText};
+        event::TelegramMessage tempMsg{chatId, batchMessages.front().messageId, combinedText};
         event::Event ev(event::EventPriority::Normal, "telegram_batch", std::move(tempMsg));
 
         // Переиспользуем существующий handle

@@ -50,7 +50,8 @@ public:
     // prepared statements. Must be called after DDL migrations that
     // recreate tables (e.g. ALTER TABLE ... RENAME + CREATE TABLE)
     // so that subsequent prepare_v2 calls re-read the schema.
-    void invalidateSchemaCache() const;
+    // Also resets the PRAGMA foreign_keys cache.
+    void invalidateSchemaCache();
 
 private:
     struct Deleter {

@@ -87,18 +87,19 @@ bool Database::rollbackTransaction() const {
     return exec("ROLLBACK;").empty();
 }
 
-void Database::invalidateSchemaCache() const {
+void Database::invalidateSchemaCache() {
     // SQLite caches compiled statements and schema information on the
     // connection. After DDL that recreates tables (rename + create),
     // the cache may still reference the old table names/rowids.
     //
     // Strategy:
     //   1. PRAGMA optimize — updates the schema cache and statistics.
-    //   2. PRAGMA table_info(<table>) — forces re-read of each table's
+    //   2. SELECT 0 FROM <table> LIMIT 0 — forces re-read of each table's
     //      schema, invalidating any cached prepared statements that
-    //      reference the old schema.
-    //   3. If any table_info fails, we silently ignore it — the table
-    //      may have been dropped or renamed.
+    //      reference the old schema. This is more effective than
+    //      PRAGMA table_info because it actually executes a statement
+    //      against the table.
+    //   3. sqlite3_db_release_memory — frees memory from closed statements.
 
     static const std::vector<std::string> tableNames = {
         "memory_records",
@@ -110,8 +111,11 @@ void Database::invalidateSchemaCache() const {
     };
 
     for (const auto& tbl : tableNames) {
-        (void)exec("PRAGMA table_info(" + tbl + ");");
+        exec("SELECT 0 FROM " + tbl + " LIMIT 0;");
     }
+
+    // Release memory from closed statements to ensure clean schema cache.
+    sqlite3_db_release_memory(db_.get());
 }
 
 } // namespace memory::sqlite

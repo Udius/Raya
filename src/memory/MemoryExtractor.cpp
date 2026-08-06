@@ -319,7 +319,7 @@ public:
 
                 if (!recordRes.ok()) {
                     if (logger_) {
-                        logger_->warn("Fact extraction: failed to create record: " +
+                        logger_->error("Fact extraction: failed to create record: " +
                                       recordRes.error().message);
                     }
                     continue;
@@ -329,7 +329,7 @@ public:
                 auto createRes = facade_.createMemory(recordRes.value());
                 if (!createRes.ok()) {
                     if (logger_) {
-                        logger_->warn("Fact extraction: failed to save record: " +
+                        logger_->error("Fact extraction: failed to save record: " +
                                       createRes.error().message);
                     }
                     continue;
@@ -347,7 +347,7 @@ public:
                 auto evidenceRes = facade_.addEvidence(evidence);
                 if (!evidenceRes.ok()) {
                     if (logger_) {
-                        logger_->warn("Fact extraction: failed to save evidence: " +
+                        logger_->error("Fact extraction: failed to save evidence: " +
                                       evidenceRes.error().message);
                     }
                     // Evidence failure doesn't invalidate the memory record

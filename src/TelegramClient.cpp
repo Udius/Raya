@@ -697,6 +697,10 @@ AFuture<std::vector<telegram::ITelegramClient::ChatMessage>> TelegramClient::get
         for (auto& msg : messages.messages_) {
             telegram::ITelegramClient::ChatMessage cm;
             cm.id = msg->id_;
+            cm.date = msg->date_;
+            if (msg->sender_id_ && msg->sender_id_->get_id() == td::td_api::messageSenderUser::ID) {
+                cm.senderUserId = static_cast<td::td_api::messageSenderUser*>(msg->sender_id_.get())->user_id_;
+            }
             if (msg->content_->get_id() == td::td_api::messageText::ID) {
                 auto* textContent = static_cast<td::td_api::messageText*>(msg->content_.get());
                 cm.text = textContent->text_->text_;
@@ -752,6 +756,10 @@ AFuture<std::vector<telegram::ITelegramClient::ChatMessage>> TelegramClient::get
                     telegram::ITelegramClient::ChatMessage cm;
                     cm.id = msg->id_;
                     cm.text = textContent->text_->text_;
+                    cm.date = msg->date_;
+                    if (msg->sender_id_ && msg->sender_id_->get_id() == td::td_api::messageSenderUser::ID) {
+                        cm.senderUserId = static_cast<td::td_api::messageSenderUser*>(msg->sender_id_.get())->user_id_;
+                    }
                     result.push_back(std::move(cm));
                 }
 
@@ -958,6 +966,32 @@ AFuture<T> TelegramClient::executeWithRetry(std::function<AFuture<T>()> operatio
 bool TelegramClient::isChatPinned(int64_t chatId) const {
     std::lock_guard<std::mutex> lock(pinnedMutex_);
     return pinnedChats_.find(chatId) != pinnedChats_.end();
+}
+
+AFuture<UserInfo> TelegramClient::getUser(int64_t userId) {
+    auto request = td::td_api::make_object<td::td_api::getUser>();
+    request->user_id_ = userId;
+
+    auto future = sendQueryTyped<td::td_api::user>(std::move(request));
+
+    return std::async(std::launch::async, [future = std::move(future)]() mutable -> UserInfo {
+        auto user = future.get(); // user — объект типа td::td_api::user
+
+        UserInfo info;
+        info.id = user.id_;
+        info.first_name = user.first_name_; // std::string
+        info.last_name = user.last_name_;   // std::string (не указатель!)
+
+        // Получаем первый активный username, если есть
+        if (user.usernames_) {
+            auto& usernames = *user.usernames_;
+            if (!usernames.active_usernames_.empty()) {
+                info.username = usernames.active_usernames_[0];
+            }
+        }
+
+        return info;
+    });
 }
 
 // Явные инстанцирования для используемых типов

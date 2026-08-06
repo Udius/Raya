@@ -37,6 +37,7 @@ public:
         std::shared_ptr<telegram::ITelegramClient> telegramClient = nullptr,
         memory::IMemoryExtractor* memoryExtractor = nullptr
     );
+
     std::string handle(const event::Event& event) override;
 
     /**
@@ -44,8 +45,7 @@ public:
      * @return future с текстом ответа
      */
     std::future<std::string> handleBatchAsync(int64_t chatId, 
-                                               const std::vector<std::string>& messages,
-                                               const std::vector<int64_t>& messageIds) override;
+                                                const std::vector<BatchMessage>& batchMessages) override;
 
     // Доступ к WorkingMemory для подключения зависимостей
     std::shared_ptr<WorkingMemory> getWorkingMemory() const { return workingMemory_; }
