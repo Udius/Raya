@@ -51,7 +51,9 @@ public:
     std::shared_ptr<WorkingMemory> getWorkingMemory() const { return workingMemory_; }
 
     // Public for testing — builds the Memory Context message without side effects.
-    std::string buildMemoryContextMessage(const std::string& userText);
+    // candidateTexts is filled with the retrieved memory texts for display.
+    std::string buildMemoryContextMessage(const std::string& userText,
+                                          std::vector<std::string>& candidateTexts);
     void injectMemoryContext(int64_t chatId,
                              std::vector<IOpenAIChat::Message>& history,
                              const std::string& userText);
@@ -118,7 +120,7 @@ private:
 
     // Fact extractor for long-term memory — non-owning pointer (nullptr if disabled).
     memory::IMemoryExtractor* memoryExtractor_ = nullptr;
-    int maxContextChars_ = 4000;
+    int maxContextChars_ = 8000;
     int64_t currentChatId_ = 0;
 
     static constexpr int MAX_TOOL_ITERATIONS = 5;
