@@ -3,6 +3,8 @@
 #include <string>
 #include <chrono>
 #include <vector>
+#include <ostream>
+#include <iostream>
 
 namespace common {
 
@@ -15,7 +17,7 @@ enum class OutputLevel {
 
 class UserOutput {
 public:
-    explicit UserOutput(OutputLevel level);
+    explicit UserOutput(OutputLevel level, std::ostream* output_stream = &std::cout);
 
     // Основные события
     void onMessageReceived(const std::string& text, int64_t chatId);
@@ -45,6 +47,7 @@ private:
     OutputLevel level_;
     bool useColors_;
     bool needEmptyLine_ = false;
+    std::ostream* output_stream_;
 
     void printLine(const std::string& line);
     void printWithPrefix(const std::string& prefix, const std::string& text,

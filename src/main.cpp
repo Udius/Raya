@@ -8,6 +8,7 @@
 #include "TelegramClient.h"
 #include "OpenAIChatImpl.h"
 #include "common/UserOutput.h"
+#include "common/UserOutputConsole.h"
 #include "common/ILogger.h"
 #include "core/SelfModelManager.h"
 #include "EmbeddingClient.h"
@@ -139,7 +140,12 @@ int main() {
         logger->info("Memory storage initialized successfully.");
 
         auto outputLevel = common::UserOutput::fromString(cfg.output.level);
-        auto userOutput = std::make_shared<common::UserOutput>(outputLevel);
+        
+        // Запускаем отдельную консоль (xterm) для вывода UserOutput
+        auto userOutputConsole = std::make_shared<common::UserOutputConsole>();
+        auto userOutput = std::make_shared<common::UserOutput>(
+            outputLevel, &userOutputConsole->stream()
+        );
         auto selfModel = std::make_shared<core::SelfModelManager>();
 
         logger->info("Initializing Telegram client...");

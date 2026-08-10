@@ -87,6 +87,7 @@ add_library(core
     src/ToolRegistry.cpp
     src/BuiltInTools.cpp
     src/UserOutput.cpp
+    src/UserOutputConsole.cpp
     src/SelfModelManager.cpp
     src/AuthFlow.cpp
     src/PriorityResolver.cpp
