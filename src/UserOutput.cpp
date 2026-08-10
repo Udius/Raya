@@ -1,8 +1,13 @@
 #include "common/UserOutput.h"
 #include <iostream>
 #include <unistd.h>
+#include <sys/stat.h>
 #include <chrono>
 #include <ctime>
+#include <fcntl.h>
+#include <cstring>
+#include <mutex>
+#include <cstdlib>
 
 namespace common {
 
@@ -15,10 +20,12 @@ namespace {
     const char* COLOR_BOLD = "\033[1m";
 }
 
-UserOutput::UserOutput(OutputLevel level)
+UserOutput::UserOutput(OutputLevel level, std::ostream* output_stream)
     : level_(level)
     , useColors_(isatty(STDOUT_FILENO) != 0)
-    , needEmptyLine_(false) {}
+    , needEmptyLine_(false)
+    , output_stream_(output_stream)
+{}
 
 OutputLevel UserOutput::fromString(const std::string& str) {
     if (str == "none") return OutputLevel::None;
@@ -29,7 +36,7 @@ OutputLevel UserOutput::fromString(const std::string& str) {
 }
 
 void UserOutput::printLine(const std::string& line) {
-    std::cout << line << "\n" << std::flush;
+    *output_stream_ << line << "\n" << std::flush;
 }
 
 void UserOutput::printWithPrefix(const std::string& prefix, const std::string& text,

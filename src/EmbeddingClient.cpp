@@ -83,3 +83,9 @@ std::vector<float> EmbeddingClient::embed(const std::string& text) {
     }
     return embedding.get<std::vector<float>>();
 }
+
+int EmbeddingClient::dimension() const {
+    // По умолчанию возвращаем 3072 (text-embedding-3-large).
+    // Подклассы могут переопределить, если используют модель другой размерности.
+    return 3072;
+}

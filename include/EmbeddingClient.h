@@ -12,10 +12,13 @@ public:
     };
 
     EmbeddingClient(const Endpoint& endpoint);
-    ~EmbeddingClient();
+    virtual ~EmbeddingClient();
 
     /// Возвращает вектор эмбеддинга для переданного текста
-    std::vector<float> embed(const std::string& text);
+    virtual std::vector<float> embed(const std::string& text);
+
+    /// Возвращает размерность вектора (количество float-компонент).
+    int dimension() const;
 
 private:
     Endpoint endpoint_;

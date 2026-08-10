@@ -3,15 +3,19 @@
 #include "event/PriorityResolver.h"
 #include "core/AgentMainLoop.h"
 #include "core/LLMMessageHandler.h"
-#include "core/RAGMemory.h"
 #include "core/BuiltInTools.h"
 #include "core/AuthFlow.h"
 #include "TelegramClient.h"
 #include "OpenAIChatImpl.h"
 #include "common/UserOutput.h"
+#include "common/UserOutputConsole.h"
 #include "common/ILogger.h"
 #include "core/SelfModelManager.h"
 #include "EmbeddingClient.h"
+
+#include "core/memory/sqlite/MemoryStorage.h"
+#include "core/memory/sqlite/Transaction.h"
+#include "core/memory/MemoryExtractor.h"
 
 #include <csignal>
 #include <atomic>
@@ -86,8 +90,62 @@ int main() {
             common::ConsoleLogger::fromString(cfg.logging.level)
         );
 
+        // Инициализация EmbeddingClient до создания MemoryStorage.
+        std::shared_ptr<EmbeddingClient> embeddingClient;
+        if (!cfg.additional_llm.embedding_endpoint.empty() && !cfg.additional_llm.embedding_api_key.empty()) {
+            EmbeddingClient::Endpoint embEndpoint{
+                cfg.additional_llm.embedding_endpoint,
+                cfg.additional_llm.embedding_api_key,
+                cfg.additional_llm.embedding_model
+            };
+            embeddingClient = std::make_shared<EmbeddingClient>(embEndpoint);
+            logger->info("Embedding client initialized");
+        } else {
+            logger->warn("Embedding client not configured, self-model will not use embeddings");
+        }
+
+        // ---- Memory storage composition root ----
+        // MemoryStorage owns Database, repositories, facade, and retriever.
+        // LLMMessageHandler receives IMemoryRetriever* (non-owning pointer).
+        // This pointer is valid for the lifetime of MemoryStorage, which
+        // lives until the end of main().
+        //
+        // When retrieval is disabled, retriever is set to nullptr.
+        // LLMMessageHandler must check for nullptr before calling retrieve().
+
+        logger->info("Initializing Memory storage at " + cfg.memory.db_path + "...");
+        auto memoryStorageRes = memory::sqlite::MemoryStorage::open(
+            cfg.memory.db_path, embeddingClient,
+            cfg.memory.retrieval.alpha,
+            cfg.memory.retrieval.top_k_vector);
+        if (!memoryStorageRes.ok()) {
+            logger->error("Failed to initialize Memory storage: "
+                          + memoryStorageRes.error().message);
+            return 1;
+        }
+        auto& memoryStorage = *memoryStorageRes.value();
+        auto& memoryFacade = memoryStorage.facade();
+        (void)memoryFacade; // available for future integration
+
+        // Select the retriever: from MemoryStorage or nullptr when disabled.
+        memory::IMemoryRetriever* retrieverPtr = cfg.memory.retrieval.enabled
+            ? &memoryStorage.retriever()
+            : nullptr;
+
+        if (cfg.memory.retrieval.enabled) {
+            logger->info("Memory retrieval enabled");
+        } else {
+            logger->info("Memory retrieval disabled by configuration");
+        }
+        logger->info("Memory storage initialized successfully.");
+
         auto outputLevel = common::UserOutput::fromString(cfg.output.level);
-        auto userOutput = std::make_shared<common::UserOutput>(outputLevel);
+        
+        // Запускаем отдельную консоль (xterm) для вывода UserOutput
+        auto userOutputConsole = std::make_shared<common::UserOutputConsole>();
+        auto userOutput = std::make_shared<common::UserOutput>(
+            outputLevel, &userOutputConsole->stream()
+        );
         auto selfModel = std::make_shared<core::SelfModelManager>();
 
         logger->info("Initializing Telegram client...");
@@ -148,46 +206,33 @@ int main() {
         auto toolRegistry = std::make_shared<core::ToolRegistry>();
         core::builtins::registerBuiltins(*toolRegistry);
 
-        std::shared_ptr<EmbeddingClient> embeddingClient;
-        if (!cfg.additional_llm.embedding_endpoint.empty() && !cfg.additional_llm.embedding_api_key.empty()) {
-            EmbeddingClient::Endpoint embEndpoint{
-                cfg.additional_llm.embedding_endpoint,
-                cfg.additional_llm.embedding_api_key,
-                cfg.additional_llm.embedding_model
-            };
-            embeddingClient = std::make_shared<EmbeddingClient>(embEndpoint);
-            logger->info("Embedding client initialized");
-        } else {
-            logger->warn("Embedding client not configured, self-model will not use embeddings");
+        // Create MemoryExtractor for fact extraction from conversations.
+        // Enabled only when both LLM and Memory storage are available.
+        std::shared_ptr<memory::IMemoryExtractor> memoryExtractor;
+        if (retrieverPtr) {
+            memoryExtractor = memory::createMemoryExtractor(
+                openAI.get(),
+                memoryStorageRes.value()->facade(),
+                logger,
+                1,  // schemaVersion
+                [&memoryStorage](memory::TransactionCallback fn) {
+                    return memory::sqlite::runInTransaction(
+                        memoryStorage.database(), std::move(fn));
+                }
+            );
+            logger->info("Memory fact extractor initialized");
         }
-
-        // --- Создание RAG-памяти ---
-        auto ragMemory = std::make_shared<core::RAGMemory>(
-            "../data/rag/",
-            embeddingClient,
-            logger,
-            userOutput,
-            cfg.rag
-        );
-        ragMemory->load();
-        logger->info("RAGMemory initialized, loaded " + std::to_string(ragMemory->size()) + " memory blocks");
-
-        // --- Подключение LLM-клиента для консолидации (суммаризации) ---
-        auto llmClientForRag = std::make_shared<OpenAIChatImpl>(
-            IOpenAIChat::Endpoint{cfg.llm.endpoint, cfg.llm.api_key},
-            cfg.rag.llm_summary_model,
-            logger
-        );
-        ragMemory->set_llm_client(llmClientForRag);
-        // --- Конец RAG ---
 
         // Создание обработчика с инструментами
         auto handler = std::make_shared<core::LLMMessageHandler>(
             openAI, logger, systemPrompt, cfg.llm.max_history_tokens,
-            toolRegistry, userOutput, selfModel,
+            toolRegistry,
+            retrieverPtr,
+            userOutput, selfModel,
             cfg.self_model.update_after_n_responses,
             cfg.features.rebuild_intent_cache,
-            ragMemory, client
+            client,
+            memoryExtractor.get()
         );
 
         // Подключаем embeddingClient к WorkingMemory

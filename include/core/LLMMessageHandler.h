@@ -6,7 +6,9 @@
 #include "common/UserOutput.h"
 #include "core/SelfModelManager.h"
 #include "core/WorkingMemory.h"
-#include "core/RAGMemory.h"
+#include "core/memory/IMemoryRetriever.h"
+#include "core/memory/MemoryExtractor.h"
+
 #include "core/ToolRegistry.h"
 
 #include <memory>
@@ -27,13 +29,15 @@ public:
         const std::string& systemPrompt,
         int maxHistoryTokens,
         std::shared_ptr<ToolRegistry> toolRegistry,
+        memory::IMemoryRetriever* memoryRetriever,
         std::shared_ptr<common::UserOutput> userOutput = nullptr,
         std::shared_ptr<SelfModelManager> selfModel = nullptr,
         int updateAfterNResponses = 5,
         bool rebuildIntentCache = false,
-        std::shared_ptr<core::RAGMemory> ragMemory = nullptr,
-        std::shared_ptr<telegram::ITelegramClient> telegramClient = nullptr
+        std::shared_ptr<telegram::ITelegramClient> telegramClient = nullptr,
+        memory::IMemoryExtractor* memoryExtractor = nullptr
     );
+
     std::string handle(const event::Event& event) override;
 
     /**
@@ -41,11 +45,18 @@ public:
      * @return future с текстом ответа
      */
     std::future<std::string> handleBatchAsync(int64_t chatId, 
-                                               const std::vector<std::string>& messages,
-                                               const std::vector<int64_t>& messageIds) override;
+                                                const std::vector<BatchMessage>& batchMessages) override;
 
     // Доступ к WorkingMemory для подключения зависимостей
     std::shared_ptr<WorkingMemory> getWorkingMemory() const { return workingMemory_; }
+
+    // Public for testing — builds the Memory Context message without side effects.
+    // candidateTexts is filled with the retrieved memory texts for display.
+    std::string buildMemoryContextMessage(const std::string& userText,
+                                          std::vector<std::string>& candidateTexts);
+    void injectMemoryContext(int64_t chatId,
+                             std::vector<IOpenAIChat::Message>& history,
+                             const std::string& userText);
 
 private:
     // Вспомогательная структура для возврата из extractMessageData
@@ -101,11 +112,16 @@ private:
     // Рабочая память (вынесена в отдельный класс)
     std::shared_ptr<WorkingMemory> workingMemory_;
 
-    // Долговременная RAG-память
-    std::shared_ptr<core::RAGMemory> ragMemory_;
-
     // Telegram-клиент (через интерфейс)
     std::shared_ptr<telegram::ITelegramClient> client_;
+
+    // Read-only memory retriever — non-owning pointer (nullptr if disabled).
+    memory::IMemoryRetriever* memoryRetriever_ = nullptr;
+
+    // Fact extractor for long-term memory — non-owning pointer (nullptr if disabled).
+    memory::IMemoryExtractor* memoryExtractor_ = nullptr;
+    int maxContextChars_ = 8000;
+    int64_t currentChatId_ = 0;
 
     static constexpr int MAX_TOOL_ITERATIONS = 5;
 };

@@ -2,12 +2,22 @@
 #pragma once
 
 #include "event/Event.h"
+#include "telegram/ITelegramClient.h"
+#include <chrono>
+#include <optional>
 #include <string>
 #include <vector>
 #include <cstdint>
 #include <future>
 
 namespace core {
+
+struct BatchMessage {
+    std::string text;
+    int64_t messageId = 0;
+    std::chrono::system_clock::time_point timestamp;
+    std::optional<telegram::UserInfo> sender;
+};
 
 /**
  * @brief Интерфейс обработчика событий.
@@ -24,8 +34,7 @@ public:
     /// Обработать массив сообщений от пользователя (асинхронно).
     /// Возвращает future, который нужно дождаться на шаге 8.
     virtual std::future<std::string> handleBatchAsync(int64_t chatId,
-                                                       const std::vector<std::string>& messages,
-                                                       const std::vector<int64_t>& messageIds) = 0;
+                                                       const std::vector<BatchMessage>& messages) = 0;
 };
 
 } // namespace core
