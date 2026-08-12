@@ -111,22 +111,22 @@ private:
 
     MemoryResult<void> transitionTo(MemoryStatus target, MemoryTimestamp updatedAt);
 
-    MemoryId id_;
-    MemoryKind kind_;
-    MemoryOrigin origin_;
-    MemoryStatus status_;
-    std::string text_;
-    float confidence_;
-    float importance_;
-    Sensitivity sensitivity_;
-    MemoryTimestamp createdAt_;
-    MemoryTimestamp updatedAt_;
-    std::optional<TemporalScope> temporalScope_;
-    std::string attributesJson_;
-    std::uint32_t schemaVersion_;
-    Visibility visibility_;
-    EntityId owner_id_;
-    MemoryTimestamp observedAt_;
+    MemoryId id_;               // Уникальный идентификатор записи (UUID v4)
+    MemoryKind kind_;           // Тип памяти (Fact, Event, Preference, Relationship и т.д.)
+    MemoryOrigin origin_;       // Источник появления (UserStatement, DirectObservation, ModelInference)
+    MemoryStatus status_;       // Текущий статус (Active, Superseded, Retracted, Archived)
+    std::string text_;          // Текстовое содержание воспоминания
+    float confidence_;          // Уверенность в достоверности (0.0–1.0)
+    float importance_;          // Важность для будущих разговоров (0.0–1.0)
+    MemoryTimestamp createdAt_; // Временная метка создания записи (ms since epoch)
+    MemoryTimestamp updatedAt_; // Временная метка последнего обновления (ms since epoch)
+    MemoryTimestamp observedAt_; // Время фиксации/наблюдения факта (ms since epoch)
+    std::optional<TemporalScope> temporalScope_; // Временные границы события (start/end/precision)
+    Sensitivity sensitivity_;   // Уровень конфиденциальности (Ordinary, Personal, Confidential)
+    Visibility visibility_;     // Политика видимости (OwnerOnly, SharedKnowledge, RayaOnly)
+    EntityId owner_id_;         // ID владельца записи (chat_id пользователя)
+    std::uint32_t schemaVersion_; // Версия схемы базы данных на момент создания
+    std::string attributesJson_; // Дополнительные атрибуты в формате JSON
 };
 
 } // namespace memory
