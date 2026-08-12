@@ -23,8 +23,8 @@
 //   memory_e2e retrieve /tmp/e2e_test.db "Какой кофе я предпочитаю" 5
 //   memory_e2e count /tmp/e2e_test.db
 
-#include "core/memory/sqlite/MemoryStorage.h"
-#include "core/memory/MemoryTypes.h"
+#include "core/memory/RAG/sqlite/MemoryStorage.h"
+#include "core/memory/RAG/MemoryTypes.h"
 #include "common/ILogger.h"
 
 #include <iostream>

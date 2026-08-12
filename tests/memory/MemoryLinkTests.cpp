@@ -1,5 +1,5 @@
-#include "core/memory/MemoryLinks.h"
-#include "core/memory/MemoryTypes.h"
+#include "core/memory/RAG/MemoryLinks.h"
+#include "core/memory/RAG/MemoryTypes.h"
 
 #include <gtest/gtest.h>
 

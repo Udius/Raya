@@ -1,6 +1,6 @@
-#include "core/memory/EmbeddingService.h"
-#include "core/memory/IMemoryEmbeddingRepository.h"
-#include "core/memory/MemoryTypes.h"
+#include "core/memory/RAG/EmbeddingService.h"
+#include "core/memory/RAG/IMemoryEmbeddingRepository.h"
+#include "core/memory/RAG/MemoryTypes.h"
 #include "EmbeddingClient.h"
 
 #include <cmath>

@@ -1,10 +1,10 @@
-#include "core/memory/IMemoryRetriever.h"
-#include "core/memory/MemoryRecord.h"
-#include "core/memory/RetrievalResult.h"
-#include "core/memory/sqlite/MemoryStorage.h"
-#include "core/memory/sqlite/MigrationRunner.h"
-#include "core/memory/sqlite/SqliteDatabase.h"
-#include "core/memory/sqlite/SqliteMemoryRecordRepository.h"
+#include "core/memory/RAG/IMemoryRetriever.h"
+#include "core/memory/RAG/MemoryRecord.h"
+#include "core/memory/RAG/RetrievalResult.h"
+#include "core/memory/RAG/sqlite/MemoryStorage.h"
+#include "core/memory/RAG/sqlite/MigrationRunner.h"
+#include "core/memory/RAG/sqlite/SqliteDatabase.h"
+#include "core/memory/RAG/sqlite/SqliteMemoryRecordRepository.h"
 
 #include <gtest/gtest.h>
 

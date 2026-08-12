@@ -1,13 +1,13 @@
-#include "core/memory/MemoryFacade.h"
-#include "core/memory/MemoryRecord.h"
-#include "core/memory/MemoryTypes.h"
-#include "core/memory/sqlite/SqliteDatabase.h"
-#include "core/memory/sqlite/MigrationRunner.h"
-#include "core/memory/sqlite/SqliteMemoryRecordRepository.h"
-#include "core/memory/sqlite/SqliteMemoryEvidenceRepository.h"
-#include "core/memory/sqlite/SqliteMemoryEntityLinkRepository.h"
-#include "core/memory/sqlite/SqliteMemoryLinkRepository.h"
-#include "core/memory/sqlite/Transaction.h"
+#include "core/memory/RAG/MemoryFacade.h"
+#include "core/memory/RAG/MemoryRecord.h"
+#include "core/memory/RAG/MemoryTypes.h"
+#include "core/memory/RAG/sqlite/SqliteDatabase.h"
+#include "core/memory/RAG/sqlite/MigrationRunner.h"
+#include "core/memory/RAG/sqlite/SqliteMemoryRecordRepository.h"
+#include "core/memory/RAG/sqlite/SqliteMemoryEvidenceRepository.h"
+#include "core/memory/RAG/sqlite/SqliteMemoryEntityLinkRepository.h"
+#include "core/memory/RAG/sqlite/SqliteMemoryLinkRepository.h"
+#include "core/memory/RAG/sqlite/Transaction.h"
 
 #include <gtest/gtest.h>
 

@@ -111,21 +111,21 @@ target_link_libraries(config
 )
 
 add_library(memory
-    src/memory/MemoryRecord.cpp
-    src/memory/MemoryFacade.cpp
-    src/memory/MemoryExtractor.cpp
-    src/memory/sqlite/SqliteDatabase.cpp
-    src/memory/sqlite/Transaction.cpp
-    src/memory/sqlite/MigrationRunner.cpp
-    src/memory/sqlite/Migrations.cpp
-    src/memory/sqlite/MemoryStorage.cpp
-    src/memory/sqlite/SqliteMemoryRecordRepository.cpp
-    src/memory/sqlite/SqliteMemoryEvidenceRepository.cpp
-    src/memory/sqlite/SqliteMemoryEntityLinkRepository.cpp
-    src/memory/sqlite/SqliteMemoryLinkRepository.cpp
-    src/memory/sqlite/SqliteRetrievalEngine.cpp
-    src/memory/EmbeddingService.cpp
-    src/memory/sqlite/SqliteMemoryEmbeddingRepository.cpp
+    src/memory/RAG/MemoryRecord.cpp
+    src/memory/RAG/MemoryFacade.cpp
+    src/memory/RAG/MemoryExtractor.cpp
+    src/memory/RAG/sqlite/SqliteDatabase.cpp
+    src/memory/RAG/sqlite/Transaction.cpp
+    src/memory/RAG/sqlite/MigrationRunner.cpp
+    src/memory/RAG/sqlite/Migrations.cpp
+    src/memory/RAG/sqlite/MemoryStorage.cpp
+    src/memory/RAG/sqlite/SqliteMemoryRecordRepository.cpp
+    src/memory/RAG/sqlite/SqliteMemoryEvidenceRepository.cpp
+    src/memory/RAG/sqlite/SqliteMemoryEntityLinkRepository.cpp
+    src/memory/RAG/sqlite/SqliteMemoryLinkRepository.cpp
+    src/memory/RAG/sqlite/SqliteRetrievalEngine.cpp
+    src/memory/RAG/EmbeddingService.cpp
+    src/memory/RAG/sqlite/SqliteMemoryEmbeddingRepository.cpp
 )
 target_include_directories(memory PUBLIC include)
 target_link_libraries(memory PRIVATE SQLite::SQLite3 embedding)

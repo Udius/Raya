@@ -1,5 +1,5 @@
-#include "core/memory/MemoryRecord.h"
-#include "core/memory/MemoryTypes.h"
+#include "core/memory/RAG/MemoryRecord.h"
+#include "core/memory/RAG/MemoryTypes.h"
 
 #include <gtest/gtest.h>
 

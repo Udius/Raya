@@ -13,9 +13,9 @@
 #include "core/SelfModelManager.h"
 #include "EmbeddingClient.h"
 
-#include "core/memory/sqlite/MemoryStorage.h"
-#include "core/memory/sqlite/Transaction.h"
-#include "core/memory/MemoryExtractor.h"
+#include "core/memory/RAG/sqlite/MemoryStorage.h"
+#include "core/memory/RAG/sqlite/Transaction.h"
+#include "core/memory/RAG/MemoryExtractor.h"
 
 #include <csignal>
 #include <atomic>

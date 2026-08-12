@@ -6,8 +6,8 @@
 #include "common/UserOutput.h"
 #include "core/SelfModelManager.h"
 #include "core/WorkingMemory.h"
-#include "core/memory/IMemoryRetriever.h"
-#include "core/memory/MemoryExtractor.h"
+#include "core/memory/RAG/IMemoryRetriever.h"
+#include "core/memory/RAG/MemoryExtractor.h"
 
 #include "core/ToolRegistry.h"
 
